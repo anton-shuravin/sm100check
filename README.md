@@ -8,7 +8,7 @@
 [![MIT License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![CPU Latency](https://img.shields.io/badge/sm100check-0.803%20us%20mean%20(CPU)-orange)](artifact_receipt.json)
 
-**Paper:** [Verifying NVIDIA Blackwell Asynchronous Pipelines: Cross-Proxy Safety and Exact Cutoffs in Lean 4 (alphaXiv)](https://www.alphaxiv.org/abs/2612.blackwell-async-pipeline-verification) | **LaTeX source:** [`paper/main.tex`](paper/main.tex) | **Repository:** `https://github.com/anton-shuravin/sm100check`
+**Paper:** [Verifying NVIDIA Blackwell Asynchronous Pipelines: Cross-Proxy Safety and Exact Cutoffs in Lean 4 (alphaXiv)](https://www.alphaxiv.org/abs/2612.blackwell-async-pipeline-verification) | **LaTeX source:** [`paper/main.tex`](paper/main.tex) |
 
 ![CUTLASS #3948 Blackwell Proxy Hazard](assets/hero_cutlass3948_trap.png)
 
