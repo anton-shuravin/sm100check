@@ -1,0 +1,19 @@
+# Triton ProxyFenceInsertion (FIXED): reverse proxy fence clears asyncDirty -> clean before generic reuse
+# Run: sm100check --stages 1 --group 1 --tiles 2 triton_revproxy_fixed.trace
+tmem_alloc 0
+cp_async_generic_issue 0 0 128 128
+dma_complete 0 128
+fence_proxy_async 0
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+fence_proxy_reverse 0
+cp_async_generic_issue 0 1 128 128
+dma_complete 0 128
+fence_proxy_async 0
+tcgen05_mma_start 0 0
+tcgen05_mma_end 0
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0

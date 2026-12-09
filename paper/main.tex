@@ -1,0 +1,669 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,calc,backgrounds}
+\usepackage{listings}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codebg}{RGB}{247,248,250}
+\definecolor{codeborder}{RGB}{210,216,224}
+\definecolor{accentblue}{RGB}{24,78,145}
+\definecolor{accentred}{RGB}{170,32,32}
+\definecolor{accentgreen}{RGB}{24,118,58}
+\definecolor{accentamber}{RGB}{168,104,12}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{codebg},
+  frame=single,
+  rulecolor=\color{codeborder},
+  breaklines=true,
+  columns=fullflexible,
+  keepspaces=true,
+  aboveskip=6pt,
+  belowskip=6pt
+}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{definition}[theorem]{Definition}
+\newtheorem{remark}[theorem]{Remark}
+
+\newcommand{\code}[1]{\texttt{#1}}
+\newcommand{\ptx}[1]{\texttt{#1}}
+\newcommand{\id}[1]{{\renewcommand{\_}{\textunderscore\allowbreak}\texttt{#1}}}
+\newcommand{\smhundred}{\texttt{sm\_100a}}
+\newcommand{\smhundredthree}{\texttt{sm\_103a}}
+\newcommand{\ctagone}{\texttt{cta\_group::1}}
+\newcommand{\ctagtwo}{\texttt{cta\_group::2}}
+
+\title{\textbf{Non-Stuttering Formal Verification of NVIDIA Blackwell \texttt{sm\_100a}/\texttt{sm\_103a} Asynchronous Pipelines: Bidirectional Proxy Visibility, \texttt{tcgen05} TMEM Lifecycle, \texttt{cta\_group::2} Clusters, and Exact Cutoff Bounds in Pure-Kernel Lean~4}}
+
+\author{Anton Shuravin\\
+\small Independent Researcher}
+
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+NVIDIA Blackwell GPUs (\smhundred{} B200/GB200 and \smhundredthree{} B300/GB300) replace Hopper's warpgroup-collective \ptx{wgmma} with single-thread \ptx{tcgen05}, on-chip Tensor Memory (TMEM), dual-CTA clusters (\ctagtwo{}), and split generic/asynchronous shared-memory proxies. We formalize a parametric, non-stuttering 5-mode protocol automaton for Blackwell asynchronous pipelines in the pure kernel of Lean~4.36.0 (zero Mathlib, zero external SMT, zero \code{sorry} or \code{bv\_decide}, replayed under \code{leanchecker-paranoid}). Interleaved issue/completion traces \code{ops : List BlackwellOp} latch any violation into an absorbing sticky register (\code{fault : Option FaultReason}).
+
+To rule out monitor tautology, we prove three separate parametric theorems for arbitrary ring depth $S \ge 1$, tile count $K \ge 1$, and cluster mode (\ctagone{}/\ctagtwo{}): Monitor Soundness on \code{fault = none}, Zero-False-Positive Progress for bulk TMA, fenced \ptx{cp.async}, and overlapped rings, and Exact Cutoffs proving $K^*(S) = S + 1$ tiles necessary and sufficient to trap unflipped ring-wrap \ptx{mbarrier} parity bugs and $S^* = 2$ stages for cross-stage overlap. We verify 7 real-world 2025--2026 Blackwell bug classes and 1-step repairs---CUTLASS~\#3948, \#3947, \#2098/\#2974, TensorRT-LLM~\#23366, Triton \code{ProxyFenceInsertion}, \ctagtwo{} deallocation, and classic parity/\code{expect\_tx}/dealloc hazards---and compile the verified step function into native \code{sm100check}, running in $0.803\,\mu\mathrm{s}$ mean steady-state on CPU across 14 traces ($1.744\,\mathrm{ms}$ on 10,002 ops).
+\end{abstract}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================================
+
+Consider the four-line Blackwell PTX sequence below, distilled from a real bug in NVIDIA CUTLASS's \smhundred{} mainloop~\cite{cutlass_issue_3948}:
+\begin{lstlisting}
+cp.async.ca.shared.global [smem_a], [gmem_a], 16;   // writes SMEM via GENERIC proxy
+mbarrier.arrive.expect_tx.shared::cta.b64 [bar], 128;
+mbarrier.try_wait.parity.shared::cta.b64  p, [bar], 0;
+tcgen05.mma.cta_group::1.kind::f16 [tmem], desc_a, desc_b, idesc, p; // ASYNC proxy!
+\end{lstlisting}
+Every thread synchronization rule looks right: the producer commits \ptx{cp.async}, arms \ptx{bar}, and the consumer waits on \ptx{bar} before issuing \ptx{tcgen05.mma}. Yet the code violates the PTX ISA 8.7--9.0 memory model~\cite{nvidia_ptx_isa_90}. Non-bulk \ptx{cp.async.ca} writes shared memory through the \emph{generic proxy}, while \ptx{tcgen05.mma} reads shared-memory descriptors through the \emph{async proxy}. Because \ptx{mbarrier} orders threads rather than proxies, omitting \ptx{fence.proxy.async.shared::cta} leaves the tensor core free to read stale SMEM data.
+
+Blackwell GPUs---\smhundred{} (B200/GB200) and \smhundredthree{} (B300/GB300)~\cite{nvidia_blackwell_tuning}---stack four such protocol rules on top of one another inside every warp-specialized GEMM or attention mainloop:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \emph{Bidirectional cross-proxy visibility} between generic SMEM traffic (\ptx{st.shared}, non-bulk \ptx{cp.async}) and async SMEM traffic (TMA \ptx{cp.async.bulk}, \ptx{tcgen05.mma}).
+  \item \emph{Signed \ptx{mbarrier} transaction accounting} where \ptx{mbarrier.complete\_tx} can race ahead of \ptx{mbarrier.arrive.expect\_tx} and drive the byte counter temporarily negative, while any byte mismatch or unflipped ring-wrap parity deadlocks the CTA.
+  \item \emph{Explicit TMEM lifecycle and mutual exclusion} spanning \ptx{tcgen05.alloc}, block-scaled \ptx{tcgen05.cp} scale-factor copies, \ptx{tcgen05.mma}, paired \ptx{tcgen05.fence::\{before,after\}\_thread\_sync}, \ptx{tcgen05.ld}, \ptx{tcgen05.wait::ld}, and \ptx{tcgen05.dealloc}.
+  \item \emph{Dual-CTA cluster coordination} in \ctagtwo{} mode, where both peer CTAs must synchronize via \ptx{barrier.cluster} after TMEM allocation and again before either CTA frees TMEM.
+\end{enumerate}
+
+Production kernels hit all four hazards in 2025--2026: CUTLASS~\#3948 (missing forward proxy fence after \ptx{cp.async}~\cite{cutlass_issue_3948}), CUTLASS~\#3947 (next $k$-tile's \ptx{tcgen05.cp} overwriting TMEM scale factors while \ptx{tcgen05.mma} is still running~\cite{cutlass_issue_3947}), TensorRT-LLM~\#23366 (missing proxy fence between transform-warp generic SMEM ops and TMA/async traffic~\cite{trtllm_issue_23366}), Triton's \code{ProxyFenceInsertion} reverse-reuse hazard~\cite{triton_proxy_fence}, and CUTLASS~\#2098/\#2974 (missing \ptx{tcgen05.fence} wrappers before epilogue \ptx{tcgen05.ld}~\cite{cutlass_issue_2098,cutlass_issue_2974}).
+
+\paragraph{Why Dynamic Sanitizers and Stuttering Models Miss These Bugs.}
+Runtime tools such as \code{compute-sanitizer} (\code{racecheck}, \code{synccheck}, \code{memcheck})~\cite{nvidia_compute_sanitizer} only observe concrete schedules executed on a physical GPU. Cross-proxy stale reads depend on cache state and pipeline timing; ring-buffer parity bugs stay completely invisible on any test whose tile count $K$ does not exceed the ring depth $S$.
+
+Static protocol models carry two opposite pitfalls. First, if an illegal transition is modeled as a stuttering no-op (leaving state unchanged), safety invariants become trivially preserved on broken traces. Second, if a monitor only proves ``fault-free traces are safe,'' a broken monitor that rejects valid kernels satisfies the theorem vacuously. Avoiding both traps requires a \emph{non-stuttering} fault-latching transition relation paired with an explicit \emph{progress (zero-false-positive)} theorem for real multi-stage pipelines.
+
+\paragraph{Contributions.}
+This paper presents a self-contained, pure-kernel Lean~4.36.0~\cite{demoura2021lean4} formalization and compiled checker for Blackwell \smhundred{}/\smhundredthree{} asynchronous pipelines:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Non-stuttering 5-mode automaton (Sections~\ref{sec:background}--\ref{sec:automaton}):} 18 protocol events (\code{BlackwellOp}) modeling warp-issued instructions and background async completions, an explicit 4-state bidirectional proxy machine, signed integer \ptx{mbarrier} counters, TMEM/cluster lifecycle checks, and an absorbing sticky fault register (\code{fault : Option FaultReason}).
+  \item \textbf{Three separated parametric theorems (Section~\ref{sec:theorems}):} Monitor Soundness over arbitrary interleavings (Theorem~\ref{thm:soundness}), Zero-False-Positive Progress for arbitrary $(S \ge 1, K \ge 1)$ bulk TMA and fenced \ptx{cp.async} rings plus skewed overlaps (Theorem~\ref{thm:progress}), and Exact Cutoff Bounds proving $K^*(S) = S + 1$ for ring-wrap parity bugs and $S^* = 2$ for cross-stage overlap (Theorems~\ref{thm:cutoff-k}--\ref{thm:cutoff-s}).
+  \item \textbf{Bug archaeology across 7 production classes (Section~\ref{sec:archaeology}):} Mechanized bug-and-repair proofs tying CUTLASS~\#3948, \#3947, \#2098/\#2974, TensorRT-LLM~\#23366, Triton reverse proxy reuse, \ctagtwo{} cluster deallocation, and B1/B3/B4 directly to exact \code{FaultReason} traps and minimal 1-step fixes.
+  \item \textbf{Pure-kernel TCB, microsecond native checker, and litmus suite (Sections~\ref{sec:executable} and~\ref{sec:limitations}):} Zero Mathlib, zero SMT solvers, zero \code{bv\_decide}/\code{native\_decide}, full \code{leanchecker-paranoid} replay across 888 kernel constants, native \code{sm100check} running in $0.803\,\mu\mathrm{s}$ steady state on CPU ($1.744\,\mathrm{ms}$ on 10,002 ops), an annotated PTX front-end (\code{ptx\_to\_trace.py}), and 4 ready-to-run \smhundred{} CUDA/PTX litmus kernels for physical B200 validation.
+\end{itemize}
+
+% ============================================================================
+\section{Background: Blackwell \texttt{sm\_100a}/\texttt{sm\_103a} Memory and \texttt{tcgen05} Rules}
+\label{sec:background}
+% ============================================================================
+
+This section summarizes the four PTX ISA 8.7--9.0~\cite{nvidia_ptx_isa_90} rules that our automaton enforces, explained directly in terms of what kernel authors write.
+
+\subsection{Generic Proxy vs.\ Async Proxy in Shared Memory}
+Under the PTX memory consistency model~\cite{lustig2019ptx,nvidia_ptx_isa_90}, shared-memory accesses travel through separate hardware paths called \emph{proxies}:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Generic proxy:} ordinary loads/stores (\ptx{ld.shared}, \ptx{st.shared}) and non-bulk asynchronous copies (\ptx{cp.async.ca}, \ptx{cp.async.cg}).
+  \item \textbf{Async proxy:} bulk TMA transfers (\ptx{cp.async.bulk*}) and 5th-generation Tensor Core instructions (\ptx{tcgen05.mma}, \ptx{tcgen05.cp}).
+\end{itemize}
+Two instructions in the same proxy see each other after a standard \ptx{mbarrier} or \ptx{bar.sync}. Two instructions in \emph{different} proxies do not:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \emph{Forward crossing (generic write $\to$ async read):} After writing SMEM with \ptx{st.shared} or non-bulk \ptx{cp.async}, threads must issue \ptx{fence.proxy.async.shared::cta} before releasing the stage to TMA or \ptx{tcgen05.mma}.
+  \item \emph{Reverse crossing (async read $\to$ generic overwrite):} After \ptx{tcgen05.mma} finishes reading an SMEM slot and signals its empty \ptx{mbarrier}, a generic producer reusing that slot must observe a reverse proxy release/fence before issuing generic writes to that buffer~\cite{nvidia_ptx_isa_90,triton_proxy_fence}. By contrast, a pure TMA bulk producer stays inside the async proxy and can refill an \code{asyncDirty} slot directly once the empty barrier flips.
+\end{enumerate}
+
+\subsection{Signed \texttt{mbarrier} Transaction Counters and Parity Flipping}
+Each ring stage uses two \ptx{mbarrier} objects: \code{full} (producer signals consumer that tile bytes arrived) and \code{empty} (consumer signals producer that MMA finished reading the slot). Each barrier maintains a 1-bit \code{phase} $\in \{0, 1\}$, an arrival countdown \code{arrRem}, and a signed transaction byte balance \code{txRem} $\in \mathbb{Z}$.
+
+When the producer calls \ptx{mbarrier.arrive.expect\_tx} with $E$ bytes, \code{arrRem} drops by~1 and \code{txRem} increases by $+E$. As asynchronous DMA chunks arrive, \ptx{mbarrier.complete\_tx} subtracts completed bytes $C$ from \code{txRem}. Hardware DMA can finish \emph{before} the producer thread executes \ptx{arrive.expect\_tx}, pushing \code{txRem} to $-C < 0$ until $+E$ brings it back to~0. The barrier flips \code{phase} to $(\code{phase} + 1) \bmod 2$ only when both \code{arrRem == 0} and \code{txRem == 0}. Two common bugs break this handshake:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \emph{Byte mismatch (B3):} If $E \neq \sum C$, \code{txRem} never hits~0 and the consumer waits forever.
+  \item \emph{Unflipped wait parity (B1):} On an $S$-stage ring, visit $e = \lfloor k / S \rfloor$ to slot $k \bmod S$ must wait for empty-barrier parity $e \bmod 2$ on the producer side and full-barrier parity $1 - (e \bmod 2)$ on the consumer side. Hardcoding parity~0 passes all first-epoch tiles ($k < S$) and fails on tile $k = S$.
+\end{itemize}
+
+\subsection{TMEM Lifecycle, Scale-Factor Copies, and Paired \texttt{tcgen05} Fences}
+Blackwell adds 256\,KB of on-chip Tensor Memory (TMEM) per SM (128 rows $\times$ up to 512 columns) dedicated to \ptx{tcgen05} operands and accumulators~\cite{nvidia_ptx_isa_90}. A warp reserves columns with \ptx{tcgen05.alloc} and must free them with \ptx{tcgen05.dealloc} before kernel exit. Three ordering rules govern TMEM safety:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \emph{Scale-factor exclusion:} Block-scaled GEMMs stage scale factors from SMEM into TMEM via \ptx{tcgen05.cp}. Starting the next $k$-tile's \ptx{tcgen05.cp} into the same TMEM columns before the active \ptx{tcgen05.mma} commits causes a TMEM write-after-read race~\cite{cutlass_issue_3947}.
+  \item \emph{Paired thread-sync fences:} When Warp~0 issues \ptx{tcgen05.mma} and epilogue warps later read the TMEM accumulator via \ptx{tcgen05.ld}, PTX 8.7+ requires \ptx{tcgen05.fence::before\_thread\_sync} before the barrier wait and \ptx{tcgen05.fence::after\_thread\_sync} after the barrier wait and before \ptx{tcgen05.ld}~\cite{nvidia_ptx_isa_90,cutlass_issue_2974}.
+  \item \emph{Drain before deallocation (B4):} Epilogue warps must complete \ptx{tcgen05.wait::ld} before \ptx{tcgen05.dealloc} runs.
+\end{enumerate}
+
+\subsection{Dual-CTA Cooperative Clusters (\texttt{cta\_group::2})}
+In \ctagtwo{} mode, two CTAs in a cluster cooperate on paired \ptx{tcgen05.mma.cta\_group::2} operations spanning both CTAs' TMEM~\cite{nvidia_ptx_isa_90}. Two cluster barriers frame the kernel:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \emph{Allocation barrier:} Both CTA~0 and CTA~1 call \ptx{tcgen05.alloc.cta\_group::2} and synchronize at \ptx{barrier.cluster} before any paired DMA or MMA starts.
+  \item \emph{Deallocation barrier:} Both CTAs drain \ptx{tcgen05.wait::ld} and synchronize at \ptx{barrier.cluster} before \emph{either} CTA executes \ptx{tcgen05.dealloc.cta\_group::2}. Without that barrier, the faster CTA can tear down shared cluster TMEM while its peer is still loading epilogue results.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{PTX ISA 8.7--9.0 Compliance Matrix mapping every \code{BlackwellOp} constructor in \code{lean/BlackwellAsyncVerify.lean} to its hardware instruction, protocol requirement, and fault traps.}
+\label{tab:ptx-compliance}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}p{2.95cm}p{3.55cm}p{4.35cm}p{3.15cm}@{}}
+\toprule
+\textbf{\code{BlackwellOp}} & \textbf{PTX ISA 8.7--9.0 Instruction} & \textbf{Enforced Protocol Rule} & \textbf{Fault Trap(s)} \\
+\midrule
+\code{tmemAlloc cta} & \id{tcgen05.alloc.cta\_group::\{1,2\}} & Reserve TMEM once per active CTA before pipeline use; reject double alloc or post-dealloc alloc. & \id{lifecycleViolation} \\
+\code{clusterBarrierAlloc} & \id{barrier.cluster.\{arrive,wait\}} & Required in \ctagtwo{} after both CTAs allocate TMEM and before first stage op. & \id{clusterUnsyncedCtaGroup2}, \id{lifecycleViolation} \\
+\code{tmaBulkIssue} & \id{cp.async.bulk} + \id{mbarrier.arrive.expect\_tx} & Async-proxy fill on next ring stage; requires idle slot, exact empty parity, \code{expectBytes == dmaBytes}, proxy $\neq$ \code{genericDirty}. & \id{wrongWaitParity}, \id{expectTxMismatch}, \id{missingFwdProxyFence}, \id{stageNotReady} \\
+\code{cpAsyncGenericIssue} & \id{cp.async.\{ca,cg\}} + \id{mbarrier.arrive.expect\_tx} & Generic-proxy fill; requires idle slot, exact parity, byte match, proxy $\neq$ \code{asyncDirty}. & \id{missingRevProxyFence}, \id{wrongWaitParity}, \id{expectTxMismatch} \\
+\code{dmaChunkComplete} & \id{mbarrier.complete\_tx} (async DMA) & Completes partial/full chunk; flips \code{full} at zero remainder and sets proxy (\code{genericDirty} vs.\ \code{asyncVisible}). & \id{stageNotReady}, \id{invalidStage} \\
+\code{genericSmemWrite} & \id{st.shared} (transform warp) & Generic SMEM store on non-active slot; requires proxy $\neq$ \code{asyncDirty}; sets \code{genericDirty}. & \id{missingRevProxyFence}, \id{stageNotReady} \\
+\code{fenceProxyAsync} & \id{fence.proxy.async.shared::cta} & Forward cross-proxy fence: promotes \code{genericDirty} $\to$ \code{asyncVisible}. & \id{missingRevProxyFence}, \id{stageNotReady} \\
+\code{fenceProxyReverse} & Reverse \id{fence.proxy.async} / release & Reverse cross-proxy release on idle slot: resets \code{asyncDirty} $\to$ \code{clean}. & \id{stageNotReady}, \id{invalidStage} \\
+\code{tcgen05CpStart}/\code{End} & \id{tcgen05.cp} (SMEM $\to$ TMEM) & Scale-factor TMEM copy; mutually exclusive with active \ptx{tcgen05.mma} and \ptx{tcgen05.ld}. & \id{tmemScaleFactorRace}, \id{stageNotReady} \\
+\code{tcgen05MmaStart}/\code{End} & \id{tcgen05.mma} + \id{tcgen05.commit} & Async-proxy SMEM read; requires filled slot, exact \code{full} parity, \code{asyncVisible}, no active CP/LD; sets \code{asyncDirty} on end. & \id{missingFwdProxyFence}, \id{tmemScaleFactorRace}, \id{wrongWaitParity}, \id{stageNotReady} \\
+\id{tcgen05FenceBeforeSync} / \id{AfterSync} & \id{tcgen05.fence::before\_thread\_sync} / \id{after\_thread\_sync} & Ordered fence pair after MMA drains (\code{mmaInflight == 0}, \code{consIdx > 0}). & \id{missingTcgen05Fence} \\
+\code{tcgen05LdIssue} / \code{WaitLd} & \id{tcgen05.ld} + \id{tcgen05.wait::ld} & Epilogue TMEM load; requires both fences armed and zero active MMA/CP; \code{wait::ld} sets \code{ldCompleted}. & \id{missingTcgen05Fence}, \id{stageNotReady} \\
+\id{clusterBarrierDealloc} & \id{barrier.cluster.\{arrive,wait\}} & Required in \ctagtwo{} after \code{wait::ld} and idle ring, prior to peer TMEM free. & \id{prematureTmemDealloc}, \id{clusterUnsyncedCtaGroup2} \\
+\code{tmemDealloc cta} & \id{tcgen05.dealloc.cta\_group::\{1,2\}} & Frees TMEM only when \code{ldCompleted}, all slots idle, zero in-flight ops, and (for \ctagtwo{}) \code{clusterDeallocSynced}. & \id{prematureTmemDealloc}, \id{clusterUnsyncedCtaGroup2}, \id{lifecycleViolation} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:ptx-compliance} maps all 18 \code{BlackwellOp} constructors in \code{lean/BlackwellAsyncVerify.lean} directly onto these PTX rules and their fault codes.
+
+% ============================================================================
+\section{Non-Stuttering 5-Mode Protocol Automaton}
+\label{sec:automaton}
+% ============================================================================
+
+We formalize the protocol state machine in namespace \code{BlackwellSm100} of \code{lean/BlackwellAsyncVerify.lean}. Every transition function is total, computable, and structurally terminating (zero \code{partial}, zero \code{unsafe}).
+
+\subsection{MBarrier Arithmetic}
+An asynchronous barrier is a 3-field record \code{MBarrier := \{ phase : Nat, arrRem : Nat, txRem : Int \}}, initialized with \code{mbarInit n := \{ phase := 0, arrRem := n, txRem := 0 \}}. Whenever \code{arrRem == 0 \&\& txRem == 0}, \code{mbarCheckFlip initArr mb} toggles \code{phase} to $(\code{mb.phase} + 1) \bmod 2$ and resets \code{arrRem := initArr, txRem := 0}:
+\begin{align*}
+  \code{mbarArriveExpectTx}(a_0, m, e) &= \code{mbarCheckFlip}\big(a_0,\ \{ m \text{ with } \code{arrRem} := \max(m.\code{arrRem}-1, 0),\ \code{txRem} := m.\code{txRem} + e \}\big), \\
+  \code{mbarCompleteTx}(a_0, m, c) &= \code{mbarCheckFlip}\big(a_0,\ \{ m \text{ with } \code{txRem} := m.\code{txRem} - c \}\big).
+\end{align*}
+Keeping \code{txRem} as a signed integer \code{Int} directly supports out-of-order hardware completion where \code{mbarCompleteTx} runs before \code{mbarArriveExpectTx}: for example, starting from \code{mbarInit 1} with $e = c = 128$, completing DMA first yields \code{\{phase := 0, arrRem := 1, txRem := -128\}}, and the subsequent arrival adds $+128$, drops \code{arrRem} to~0, and flips \code{phase} to~1---identical to the in-order execution.
+
+\subsection{Per-Slot 5-Mode State and Global State}
+Each of the $S$ ring slots is a record \code{StageSlot} with nine fields: barriers \code{full} and \code{empty}, remaining DMA byte count \code{dmaRem}, booleans \code{filling}, \code{fillIsGeneric}, and \code{mmaReading}, proxy state \code{proxy : ProxyState}, and monotonic producer/consumer epoch counters \code{prodEpoch} and \code{consEpoch}.
+
+\begin{definition}[Proxy States and 5-Mode Slot Classifier]
+\label{def:slot-mode}
+The proxy domain is \code{ProxyState} $= \{\code{clean}, \code{genericDirty}, \code{asyncVisible}, \code{asyncDirty}\}$. Given a \code{StageSlot} $s$, the classifier \code{slotMode s : SlotMode} maps valid slots into five disjoint modes:
+\[
+\code{slotMode}(s) = \begin{cases}
+  \code{modeD\_MmaReading} & \text{if } s.\code{mmaReading}, \\
+  \code{modeB\_FillInFlight} & \text{else if } s.\code{filling}, \\
+  \code{modeA\_Idle} & \text{else if } s.\code{prodEpoch} = s.\code{consEpoch}, \\
+  \code{modeC2\_FilledAsyncVisible} & \text{else if } s.\code{proxy} = \code{asyncVisible}, \\
+  \code{modeC1\_FilledGenericDirty} & \text{otherwise.}
+\end{cases}
+\]
+\end{definition}
+
+The global machine state \code{BlackwellState} stores:
+\begin{itemize}[leftmargin=*,nosep]
+  \item Ring geometry and slots: \code{numStages : Nat}, \code{groupMode : CtaGroupMode}, \code{stages : List StageSlot}, global tile counters \code{prodIdx} and \code{consIdx}.
+  \item Cluster and TMEM lifecycle bits: \code{tmemAlloc0}, \code{tmemAlloc1}, \code{clusterAllocSynced}, \code{clusterDeallocSynced}, \code{tmemDealloc0}, \code{tmemDealloc1}.
+  \item Active TMEM unit counts and epilogue flags: \code{mmaInflight}, \code{sfCopyInflight}, \code{ldInflight}, \code{tcFenceBeforeSync}, \code{tcFenceAfterSync}, \code{ldCompleted}.
+  \item Sticky fault register: \code{fault : Option FaultReason}, ranging over 11 explicit fault reasons (\code{invalidStage}, \code{wrongWaitParity}, \code{expectTxMismatch}, \code{stageNotReady}, \code{missingFwdProxyFence}, \code{missingRevProxyFence}, \code{tmemScaleFactorRace}, \code{missingTcgen05Fence}, \code{prematureTmemDealloc}, \code{clusterUnsyncedCtaGroup2}, \code{lifecycleViolation}).
+\end{itemize}
+
+\subsection{Non-Stuttering Small-Step Transitions and Sticky Faults}
+A trace \code{ops : List BlackwellOp} models an arbitrary interleaved sequence of warp instructions and background DMA/MMA/proxy completions. Execution folds \code{stepBlackwell} across \code{ops}:
+\[
+  \code{runBlackwell}\ st\ ops = ops.\code{foldl}\ \code{stepBlackwell}\ st.
+\]
+Instead of dropping invalid operations as silent no-ops, \code{stepBlackwell} checks \code{if st.fault.isSome then st} first and otherwise dispatches to the operation handler. Every handler checks its preconditions in order and immediately returns \code{faultWith st r := \{ st with fault := some r \}} on any violation. To keep the paper self-contained, we summarize the core guarded transitions when \code{st.fault = none} and \code{checkActiveLifecycle st = none}:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{\code{tmaBulkIssue j wp e d}:} requires $j = \code{prodIdx} \bmod S$, slot $j$ idle ($\neg\code{filling} \land \neg\code{mmaReading} \land \code{prodEpoch} = \code{consEpoch}$), $wp = \code{empty.phase} = \code{prodEpoch} \bmod 2$, $e = d$, and $\code{proxy} \neq \code{genericDirty}$. Updates \code{full} via \code{mbarArriveExpectTx 1 full e}, sets \code{dmaRem := d}, \code{filling := true}, \code{fillIsGeneric := false}, and increments \code{prodIdx}.
+  \item \textbf{\code{cpAsyncGenericIssue j wp e d}:} identical guards except the proxy guard is $\code{proxy} \neq \code{asyncDirty}$ (failing with \code{missingRevProxyFence}) and sets \code{fillIsGeneric := true}.
+  \item \textbf{\code{dmaChunkComplete j b}:} requires $\code{filling} \land \neg\code{mmaReading}$, $b \le \code{dmaRem}$, and $(\code{dmaRem} > 0 \implies b > 0)$. Updates \code{full} via \code{mbarCompleteTx 1 full b} and decrements \code{dmaRem}. When $\code{dmaRem} - b = 0$, clears \code{filling} and \code{fillIsGeneric}, sets \code{proxy} to \code{genericDirty} (if generic fill) or \code{asyncVisible} (if TMA), and increments \code{prodEpoch}.
+  \item \textbf{\code{fenceProxyAsync j} / \code{fenceProxyReverse j}:} forward fence requires slot $j$ not active and $\code{proxy} \neq \code{asyncDirty}$, promoting \code{genericDirty} $\to$ \code{asyncVisible}. Reverse fence requires slot $j$ idle ($\code{prodEpoch} = \code{consEpoch}$), resetting \code{proxy := clean}.
+  \item \textbf{\code{tcgen05MmaStart j wp} / \code{tcgen05MmaEnd j}:} start requires $\code{sfCopyInflight} = 0$ (else \code{tmemScaleFactorRace}), $\code{ldInflight} = 0$, $j = \code{consIdx} \bmod S$, slot $j$ filled ($\neg\code{filling} \land \neg\code{mmaReading} \land \code{prodEpoch} = \code{consEpoch}+1$), $wp = \code{full.phase} = 1 - (\code{consEpoch} \bmod 2)$, and $\code{proxy} = \code{asyncVisible}$ (else \code{missingFwdProxyFence}). Sets \code{mmaReading := true}, increments \code{consIdx} and \code{mmaInflight}, and clears epilogue fence/load flags. End flips \code{empty} via \code{mbarArriveExpectTx 1 empty 0}, clears \code{mmaReading}, sets \code{proxy := asyncDirty}, increments \code{consEpoch}, and decrements \code{mmaInflight}.
+  \item \textbf{\code{tcgen05CpStart} / \code{tcgen05LdIssue} / \code{tmemDealloc cta}:} \code{tcgen05CpStart} traps \code{tmemScaleFactorRace} whenever \code{mmaInflight > 0}. \code{tcgen05LdIssue} requires both \code{tcFenceBeforeSync} and \code{tcFenceAfterSync} armed (set in order after MMA drains) and zero active MMA/CP. \code{tmemDealloc} requires \code{ldCompleted}, $\code{prodIdx} = \code{consIdx}$, zero in-flight ops, \code{allSlotsIdle}, and in \ctagtwo{} both \code{clusterAllocSynced} and \code{clusterDeallocSynced}.
+\end{itemize}
+
+\begin{lemma}[Sticky Absorbing Fault Law (\id{stepBlackwell\_absorbing}, \id{sticky\_fault\_absorbing})]
+\label{lem:absorbing}
+For every state $st$, fault reason $r$, and arbitrary suffix trace $ops$, if $st.\code{fault} = \code{some}\ r$, then $(\code{runBlackwell}\ st\ ops).\code{fault} = \code{some}\ r$ and $\code{runBlackwell}\ st\ ops = st$.
+\end{lemma}
+
+\paragraph{Plain-English Meaning.}
+Once any single instruction violates a proxy, parity, byte-count, TMEM, or cluster rule, the fault latches permanently. Later fences, waits, or epilogue instructions cannot mask or erase the earlier bug. Figure~\ref{fig:automaton} shows both the 5-mode per-slot automaton and the 4-state bidirectional proxy graph.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  node distance=1.15cm and 1.35cm,
+  mode/.style={rectangle, rounded corners=4pt, draw=accentblue, thick, fill=blue!5,
+               align=center, font=\footnotesize\ttfamily, inner sep=4.5pt, minimum width=2.45cm, minimum height=0.88cm},
+  fault/.style={rectangle, rounded corners=4pt, draw=accentred, thick, fill=red!8,
+                align=center, font=\footnotesize\ttfamily\bfseries, inner sep=4.5pt, minimum width=2.45cm, minimum height=0.88cm},
+  pnode/.style={ellipse, draw=accentgreen, thick, fill=green!6,
+                align=center, font=\footnotesize\ttfamily, inner sep=4pt, minimum width=2.15cm},
+  edge/.style={->, thick, draw=black!75},
+  fedge/.style={->, thick, dashed, draw=accentred},
+  lbl/.style={font=\scriptsize, fill=white, inner sep=1.2pt, align=center}
+]
+  % --- Panel (a): 5-Mode Automaton ---
+  \node[font=\small\bfseries] (ta) at (0, 2.55) {(a) Non-Stuttering 5-Mode Per-Slot Automaton};
+
+  \node[mode]  (A)  at (-4.6, 1.30)  {modeA\_Idle\\[-1pt]\normalfont\scriptsize $p{=}c$, idle};
+  \node[mode]  (B)  at (-0.4, 1.30)  {modeB\_FillInFlight\\[-1pt]\normalfont\scriptsize \code{filling=true}};
+  \node[mode]  (C1) at (4.45, 1.70)  {modeC1\_FilledGenericDirty\\[-1pt]\normalfont\scriptsize $p{=}c{+}1$, genericDirty};
+  \node[mode]  (C2) at (4.45, -0.45) {modeC2\_FilledAsyncVisible\\[-1pt]\normalfont\scriptsize $p{=}c{+}1$, asyncVisible};
+  \node[mode]  (D)  at (-0.4, -1.20) {modeD\_MmaReading\\[-1pt]\normalfont\scriptsize \code{mmaReading=true}};
+  \node[fault] (F)  at (-4.6, -1.20) {Absorbing Fault\\[-1pt]\normalfont\scriptsize \code{fault = some r}};
+
+  \draw[edge] (A.east) -- node[lbl, above=2pt] {\code{tmaBulk} /\\\code{cpAsync}} (B.west);
+  \draw[edge] (B.east) to[out=20,in=180] node[lbl, above=1pt, pos=0.46, sloped] {\code{dmaEnd} (gen)} (C1.west);
+  \draw[edge] (B.east) to[out=-28,in=165] node[lbl, below=1pt, pos=0.50, sloped] {\code{dmaEnd} (TMA)} (C2.west);
+  \draw[edge] (C1.south) -- node[lbl, right=2pt] {\code{fenceProxyAsync}} (C2.north);
+  \draw[edge] (C2.south) to[out=-130,in=0] node[lbl, below=2pt, pos=0.46] {\code{tcgen05MmaStart}} (D.east);
+  \draw[edge] (D.west) to[out=155,in=-35] node[lbl, above right=1pt, pos=0.52] {\code{tcgen05MmaEnd}\\($c \leftarrow c{+}1$)} (A.south east);
+
+  \draw[fedge] (C1.south west) to[out=205,in=20] node[lbl, text=accentred, pos=0.33, below=1pt] {MMA without fence} (F.north east);
+  \draw[fedge] (A.south) -- node[lbl, text=accentred, left=2pt] {bad parity /\\proxy / tx} (F.north);
+  \draw[fedge] (F.south) edge[loop below, distance=5mm] node[lbl, text=accentred, below=1pt] {any op} (F.south);
+
+  % --- Panel (b): Bidirectional Proxy Visibility Graph ---
+  \node[font=\small\bfseries] (tb) at (0, -2.55) {(b) Bidirectional Shared-Memory Proxy Visibility Graph (\code{ProxyState})};
+
+  \node[pnode] (Pclean) at (-5.0, -4.95) {clean};
+  \node[pnode] (Pgen)   at (-0.6, -3.75) {genericDirty};
+  \node[pnode] (Pvis)   at (3.8, -4.95)  {asyncVisible};
+  \node[pnode] (Pasy)   at (-0.6, -6.15) {asyncDirty};
+
+  \draw[edge] (Pclean.north) .. controls (-3.5, -2.65) and (2.3, -2.65) .. node[lbl, fill=white, pos=0.50] {\code{tmaBulk} (async)} (Pvis.north);
+  \draw[edge] (Pclean.north east) to[out=25,in=180] node[lbl, above left=1pt, pos=0.48] {\code{cpAsync} / \code{st.shared}} (Pgen.west);
+  \draw[edge, draw=accentgreen] (Pgen.east) to[out=0,in=155] node[lbl, above right=1pt, pos=0.48, text=accentgreen] {\code{fenceProxyAsync} (fwd)} (Pvis.north west);
+  \draw[edge] (Pvis.south) to[out=-135,in=0] node[lbl, below right=1pt, pos=0.46] {\code{tcgen05MmaEnd}} (Pasy.south east);
+  \draw[edge, draw=accentgreen] (Pasy.west) to[out=180,in=-28] node[lbl, below left=1pt, pos=0.50, text=accentgreen] {\code{fenceProxyReverse} (rev)} (Pclean.south east);
+  \draw[edge] (Pasy.north east) to[out=14,in=-165] node[lbl, fill=white, pos=0.54] {\code{tmaBulk} (refill)} (Pvis.west);
+
+  \draw[fedge] (Pgen.south east) to[out=-58,in=58] node[lbl, right=2pt, pos=0.42, text=accentred] {illegal MMA/TMA} (Pasy.north east);
+  \draw[fedge] (Pasy.north west) to[out=122,in=-122] node[lbl, left=2pt, pos=0.50, text=accentred] {illegal generic write} (Pgen.south west);
+\end{tikzpicture}
+\caption{Formal Blackwell protocol structure. \textbf{(a)}~Every valid ring slot occupies exactly one of five disjoint modes (\code{stageValid\_exact\_5mode\_partition}); any protocol violation latches the absorbing \code{fault = some r} sink. \textbf{(b)}~Bidirectional proxy visibility separates forward (\code{genericDirty} $\to$ \code{asyncVisible}, CUTLASS~\#3948 and TensorRT-LLM~\#23366) from reverse (\code{asyncDirty} $\to$ \code{clean}, Triton \code{ProxyFenceInsertion}) fences.}
+\label{fig:automaton}
+\end{figure}
+
+% ============================================================================
+\section{Main Formal Theorems and Proof Sketches}
+\label{sec:theorems}
+% ============================================================================
+
+We separate the mechanization into four layers of machine-checked results in \code{lean/BlackwellAsyncVerify.lean}. For each result we state what it guarantees to a GPU kernel engineer alongside its exact Lean~4 theorem name and proof structure.
+
+\subsection{Asynchronous \texttt{mbarrier} Algebraic Laws}
+Before proving whole-pipeline invariants, we establish three arithmetic laws on \code{MBarrier}:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Out-of-order commutativity (\id{mbar\_arrive\_complete\_comm}):} If \code{initArr >= 1}, \code{mb.arrRem >= 1}, and arrival does not prematurely flip the barrier before a non-zero DMA completion arrives ($\code{mb.txRem} + e \neq 0 \lor c = 0$), then
+  \[
+    \code{mbarCompleteTx}\ a_0\ (\code{mbarArriveExpectTx}\ a_0\ m\ e)\ c =
+    \code{mbarArriveExpectTx}\ a_0\ (\code{mbarCompleteTx}\ a_0\ m\ c)\ e.
+  \]
+  \emph{For kernel authors:} Hardware DMA finishing before the warp's \ptx{arrive.expect\_tx} (driving \code{txRem} negative) leaves the barrier in the exact same final phase and counter state as in-order arrival.
+  \item \textbf{Single-transfer mismatch deadlock (\id{mbar\_tx\_mismatch\_deadlocks}):} Whenever $e > 0$ and $c \neq e$, executing \code{mbarArriveExpectTx} then \code{mbarCompleteTx} leaves \code{phase = 0} and $\code{txRem} = e - c \neq 0$.
+  \item \textbf{Multi-chunk underflow deadlock (\id{mbar\_multichunk\_underflow\_deadlocks}):} By induction on an arbitrary chunk list \code{chunks : List Nat} with $\code{chunks.sum} < e$, folding \code{mbarCompleteTx} leaves \code{phase = 0}, \code{arrRem = 0}, and $\code{txRem} = e - \code{chunks.sum} > 0$.
+\end{itemize}
+
+\subsection{Theorem 1: Protocol Monitor Soundness and 5-Mode Partition}
+A slot satisfies \code{StageValid s} if nine structural conditions hold: (1)~\code{s.filling = false} or \code{s.mmaReading = false}, (2)~\code{s.mmaReading = true} implies \code{s.proxy = .asyncVisible}, (3)~\code{s.filling = false} implies \code{s.dmaRem = 0}, (4)~$s.\code{prodEpoch} \in \{s.\code{consEpoch}, s.\code{consEpoch}+1\}$, (5)~filling implies equal epochs, (6)~MMA reading implies $\code{prodEpoch} = \code{consEpoch} + 1$, (7)~filled idle slots have proxy \code{genericDirty} or \code{asyncVisible}, and (8--9)~both barrier phases lie in $\{0, 1\}$.
+
+\begin{theorem}[Exact 5-Mode Partition (\id{stageValid\_exact\_5mode\_partition})]
+\label{thm:5mode}
+For every \code{s : StageSlot} with \code{StageValid s}, \code{slotMode s} places \code{s} in exactly one of the five disjoint modes of Definition~\ref{def:slot-mode}, fixing \code{filling}, \code{mmaReading}, the epoch offset $\code{prodEpoch} - \code{consEpoch} \in \{0, 1\}$, \code{dmaRem}, and (for filled/reading slots) \code{proxy}.
+\end{theorem}
+
+The global invariant \code{BlackwellInv S g st} states that whenever \code{st.fault = none}: \code{st.numStages = S}, \code{st.groupMode = g}, \code{st.stages.length = S}, every slot satisfies \code{StageValid}, \code{st.mmaInflight = countMmaReading st.stages}, the three counters \code{mmaInflight}, \code{sfCopyInflight}, and \code{ldInflight} are pairwise mutually exclusive, and \code{st.tmemDealloc0 = true} implies all three counters are~0, \code{ldCompleted = true}, all slots are non-filling and non-reading, and (when $g = \code{ctaGroup2}$) \code{tmemAlloc1 = true} and \code{clusterDeallocSynced = true}.
+
+Proving preservation across all 18 handlers (\id{stepBlackwell\_preserves\_inv}) uses four helper lemmas on \code{countMmaReading} (\id{countMmaReading\_replicate\_init}, \id{countMmaReading\_set\_same}, \id{countMmaReading\_set\_inc}, \id{countMmaReading\_set\_dec}) and 18 private per-op preservation theorems. Folding across an arbitrary list (\id{runBlackwell\_preserves\_inv}) yields Theorem~1.
+
+\begin{theorem}[Protocol Monitor Soundness (\id{monitor\_soundness\_smem\_proxy\_tmem\_safety})]
+\label{thm:soundness}
+For all $S \ge 1$, $g \in \{\code{ctaGroup1}, \code{ctaGroup2}\}$, and arbitrary traces \code{ops : List BlackwellOp}, let $\code{fin} = \code{runBlackwell}\ (\code{initBlackwell}\ S\ g)\ \code{ops}$. If $\code{fin.fault} = \code{none}$, then:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item $\code{fin.stages.length} = S$;
+  \item every slot $s \in \code{fin.stages}$ satisfies \code{StageValid s}, $\neg(s.\code{filling} \land s.\code{mmaReading})$, and $s.\code{mmaReading} \implies s.\code{proxy} = \code{asyncVisible}$;
+  \item $\code{fin.mmaInflight} > 0 \implies \code{fin.sfCopyInflight} = 0 \land \code{fin.ldInflight} = 0$, and $\code{fin.sfCopyInflight} > 0 \implies \code{fin.mmaInflight} = 0$;
+  \item $\code{fin.tmemDealloc0} = \code{true}$ implies zero in-flight TMEM ops, \code{fin.ldCompleted = true}, all slots idle of fill/MMA, and if $g = \code{ctaGroup2}$ then \code{fin.tmemAlloc1 = true} and \code{fin.clusterDeallocSynced = true}.
+\end{enumerate}
+\end{theorem}
+
+\paragraph{Why Theorem~\ref{thm:soundness} Is Not a Tautology.}
+A monitor that always sets \code{fault := some .stageNotReady} would satisfy Theorem~\ref{thm:soundness} vacuously because the premise \code{fin.fault = none} would never hold. Theorem~\ref{thm:progress} below eliminates that possibility by proving that entire infinite families of realistic Blackwell pipelines execute with \code{fin.fault = none} and reach \code{cleanBlackwellExit = true}.
+
+\subsection{Theorem 2: Zero-False-Positive Progress for Arbitrary $S \ge 1, K \ge 1$}
+We define two parametric pipeline generators over arbitrary ring depth $S \ge 1$, tile count $K \ge 1$, transfer size \code{txBytes : Nat}, and cluster mode $g$:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \code{canonicalTmaPipeline S K txBytes g}: runs \code{canonicalPrologue g}, then $K$ tiles where tile $k$ targets stage $k \bmod S$ at epoch $e = \lfloor k / S \rfloor$ with producer parity $e \bmod 2$ and consumer parity $1 - (e \bmod 2)$, then \code{canonicalEpilogue g} (paired \ptx{tcgen05.fence}, \ptx{tcgen05.ld}, \ptx{tcgen05.wait::ld}, and cluster-synchronized \ptx{tcgen05.dealloc}).
+  \item \code{canonicalCpAsyncFencedPipeline S K txBytes g}: uses generic \code{cpAsyncGenericIssue} bracketed by \code{fenceProxyReverse} (clearing \code{asyncDirty} $\to$ \code{clean}) and \code{fenceProxyAsync} (promoting \code{genericDirty} $\to$ \code{asyncVisible}).
+\end{itemize}
+
+\paragraph{Proof Sketch: Exact Modular Visit-Count Invariant.}
+Induction on $K$ fails if the invariant only tracks aggregate indices (\code{prodIdx}, \code{consIdx}), because each ring slot carries its own barrier phase and proxy history. After $k$ completed tiles on an $S$-stage ring, slot $i < S$ has been visited exactly
+\[
+  \code{slotVisits}(S, k, i) = \lfloor k / S \rfloor + \mathbf{1}[i < k \bmod S]
+\]
+times. At visit count $e$, slot $i$ equals \code{expectedSlotAfter e}: both \code{full.phase} and \code{empty.phase} equal $e \bmod 2$, \code{prodEpoch = consEpoch = e}, and \code{proxy} is \code{clean} if $e = 0$ and \code{asyncDirty} if $e \ge 1$. Lemma \id{slotVisits\_succ} splits on the wrap boundary ($k \bmod S + 1 = S$ vs.\ $k \bmod S + 1 < S$) to prove that updating only index $k \bmod S$ to visit count $\lfloor k/S \rfloor + 1$ transforms \code{expectedStagesAfter S k} identically into \code{expectedStagesAfter S (k + 1)} (\id{expectedStagesAfter\_set\_succ}). Combined with \id{mbar\_full\_cycle}, \id{mbar\_empty\_flip}, and \id{parity\_complement} ($1 - (e \bmod 2) = (e + 1) \bmod 2$), each tile step closes algebraically for all $S \ge 1$ and $K \ge 1$.
+
+\begin{theorem}[Zero-False-Positive Progress (\id{zero\_false\_positive\_tma\_pipeline\_progress}, \id{zero\_false\_positive\_cpasync\_fenced\_pipeline\_progress}, \id{skewed\_overlap\_pipelines\_clean\_exit})]
+\label{thm:progress}
+For all $S \ge 1$, $K \ge 1$, \code{txBytes : Nat}, and $g \in \{\code{ctaGroup1}, \code{ctaGroup2}\}$:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item Both \code{canonicalTmaPipeline S K txBytes g} and \code{canonicalCpAsyncFencedPipeline S K txBytes g} finish with $\code{fin.fault} = \code{none}$ and $\code{cleanBlackwellExit fin K} = \code{true}$.
+  \item Genuine concurrent producer/consumer overlap with multi-chunk DMA (\code{skewedOverlapS2K3Full} on $(S{=}2, K{=}3, \ctagone{})$ and \code{skewedOverlapS3K4Full} on $(S{=}3, K{=}4, \ctagtwo{})$) reaches an intermediate state where slot~0 has \code{mmaReading = true} while slot~1 simultaneously has \code{filling = true}, wraps across epochs with flipped parities, and achieves \code{cleanBlackwellExit = true}.
+\end{enumerate}
+\end{theorem}
+
+\subsection{Theorem 3: Exact Cutoff Bounds ($K^*(S) = S + 1$ and $S^* = 2$)}
+A cutoff theorem~\cite{emerson2000cutoff} answers a direct engineering question: \emph{how many ring stages $S$ and how many $K$-tiles must a test kernel run before a bug class is guaranteed to surface?}
+
+Consider a concrete example on a 3-stage ring ($S = 3$) where the producer accidentally hardcodes \code{waitParity = 0} (\code{unflippedParityPipeline}):
+\begin{center}
+\footnotesize
+\begin{tabular}{@{}cccccc@{}}
+\toprule
+Tile $k$ & Slot $k \bmod 3$ & Epoch $\lfloor k/3 \rfloor$ & Actual \code{empty.phase} & Passed \code{waitParity} & Outcome \\
+\midrule
+0 & 0 & 0 & 0 & 0 & OK \\
+1 & 1 & 0 & 0 & 0 & OK \\
+2 & 2 & 0 & 0 & 0 & OK (clean exit if $K=3$) \\
+3 & 0 & 1 & 1 & 0 & \textbf{TRAP: \code{wrongWaitParity}} \\
+\bottomrule
+\end{tabular}
+\end{center}
+We prove that this exact $S + 1$ threshold holds for \emph{every} $S \ge 1$, \emph{every} byte size, and \emph{both} cluster modes.
+
+\begin{theorem}[Exact Ring-Wrap Cutoff $K^*(S) = S + 1$ (\id{ring\_wrap\_cutoff\_necessity\_and\_sufficiency})]
+\label{thm:cutoff-k}
+For arbitrary $S \ge 1$, \code{txBytes : Nat}, and $g \in \{\code{ctaGroup1}, \code{ctaGroup2}\}$:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Necessity (complete blindness for $K \le S$):} Every prefix of $k \le S$ tiles of \code{unflippedParityPipeline} matches the canonical pipeline identically (\id{repeatTiles\_unflipped\_eq\_canonical}) and produces $\code{fault} = \code{none}$; for $k = S$, the full pipeline exits with $\code{cleanBlackwellExit fin S} = \code{true}$.
+  \item \textbf{Sufficiency (exact trap at $K = S + 1$):} On tile index $S$, slot $S \bmod S = 0$ is in epoch $S / S = 1$ with \code{empty.phase = 1}. Issuing \code{tmaBulkIssue 0 0 txBytes txBytes} immediately latches \code{wrongWaitParity}, and Lemma~\ref{lem:absorbing} propagates that fault to the final state.
+\end{enumerate}
+\end{theorem}
+
+\begin{theorem}[Exact Cross-Stage Overlap Cutoff $S^* = 2$ (\id{cross\_stage\_overlap\_cutoff\_s2})]
+\label{thm:cutoff-s}
+For every cluster mode $g$ and \code{txBytes : Nat}:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Impossibility at $S = 1$:} No fault-free trace on $S = 1$ can reach a state where $\code{stages}[i].\code{mmaReading} = \code{true}$ and $\code{stages}[j].\code{filling} = \code{true}$ for any valid indices $i, j$, because $\code{stages.length} = 1$ forces $i = j = 0$, contradicting slot mutual exclusion from Theorem~\ref{thm:soundness}.
+  \item \textbf{Achievability at $S = 2$:} An explicit 4-op prefix after \code{canonicalPrologue g} reaches a fault-free state with $\code{stages}[0].\code{mmaReading} = \code{true}$ and $\code{stages}[1].\code{filling} = \code{true}$ simultaneously. Pairing $S^* = 2$ with Theorem~\ref{thm:cutoff-k} establishes $(S^*, K^*) = (2, 3)$ as the exact minimal overlapped ring-wrap verification bound.
+\end{enumerate}
+\end{theorem}
+
+\paragraph{Takeaway for Kernel Test Suites.}
+Testing a 4-stage Blackwell mainloop on $K = 4$ tiles proves nothing about wrap-around parity or reverse proxy reuse; testing a single-stage ($S = 1$) kernel proves nothing about producer/consumer overlap. Any minimal regression suite must exercise at least $S \ge 2$ stages and $K \ge S + 1$ tiles (at minimum $(S, K) = (2, 3)$). Figure~\ref{fig:timeline} illustrates both the $(2, 3)$ overlapped wrap schedule and the \ctagtwo{} deallocation barrier trap.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  >=Stealth,
+  bar/.style={rectangle, rounded corners=2pt, draw=black!70, font=\scriptsize\ttfamily, minimum height=0.52cm, inner sep=2pt, align=center},
+  fillbar/.style={bar, fill=blue!16, draw=accentblue},
+  mmabar/.style={bar, fill=green!16, draw=accentgreen},
+  syncbar/.style={bar, fill=yellow!20, draw=accentamber},
+  errbar/.style={bar, fill=red!16, draw=accentred, thick},
+  ax/.style={->, thick, draw=black!65}
+]
+  % --- Panel (a): Skewed S=2, K=3 Overlap Timeline ---
+  \node[font=\small\bfseries, anchor=west] at (-0.2, 2.35) {(a) Minimal Overlapped Ring-Wrap Schedule: $S^* = 2,\ K^* = 3$ (\code{skewedOverlapS2K3Full})};
+
+  \node[font=\scriptsize\bfseries, anchor=east] at (0.85, 1.55) {Slot 0};
+  \node[font=\scriptsize\bfseries, anchor=east] at (0.85, 0.70) {Slot 1};
+  \draw[ax] (1.0, 0.1) -- (13.2, 0.1) node[right, font=\scriptsize] {step};
+
+  % Slot 0 bars
+  \node[fillbar, minimum width=2.4cm] (s0f0) at (2.3, 1.55) {TMA T0 (64+64B)\\[-2pt]\tiny wp=0};
+  \node[mmabar,  minimum width=2.3cm] (s0m0) at (4.85, 1.55) {tcgen05.mma T0\\[-2pt]\tiny wp=1};
+  \node[fillbar, minimum width=2.3cm] (s0f2) at (8.55, 1.55) {TMA T2 (wrap)\\[-2pt]\tiny wp=1 (epoch 1)};
+  \node[mmabar,  minimum width=2.1cm] (s0m2) at (11.15, 1.55) {tcgen05.mma T2\\[-2pt]\tiny wp=0};
+
+  % Slot 1 bars
+  \node[fillbar, minimum width=2.3cm] (s1f1) at (5.35, 0.70) {TMA T1 (128B)\\[-2pt]\tiny wp=0};
+  \node[mmabar,  minimum width=2.3cm] (s1m1) at (7.85, 0.70) {tcgen05.mma T1\\[-2pt]\tiny wp=1};
+
+  % Overlap highlight brackets
+  \draw[dashed, thick, accentblue] (4.2, 1.92) rectangle (6.0, 0.35);
+  \node[font=\scriptsize, text=accentblue, fill=white, inner sep=1pt] at (5.1, 2.02) {Overlap \#1};
+  \draw[dashed, thick, accentamber] (7.4, 1.92) rectangle (9.0, 0.35);
+  \node[font=\scriptsize, text=accentamber, fill=white, inner sep=1pt] at (8.2, 2.02) {Overlap \#2 (Wrap)};
+
+  % --- Panel (b): cta_group::2 Cluster Timeline ---
+  \node[font=\small\bfseries, anchor=west] at (-0.2, -0.75) {(b) Cooperative \ctagtwo{} 2-CTA Cluster TMEM Lifecycle \& Deallocation Trap};
+
+  \node[font=\scriptsize\bfseries, anchor=east] at (0.85, -1.55) {CTA 0};
+  \node[font=\scriptsize\bfseries, anchor=east] at (0.85, -2.35) {CTA 1};
+
+  \node[fillbar, minimum width=1.65cm] (a0) at (1.95, -1.55) {alloc(0)};
+  \node[fillbar, minimum width=1.65cm] (a1) at (1.95, -2.35) {alloc(1)};
+  \node[syncbar, minimum width=1.45cm, minimum height=1.32cm] (ba) at (3.75, -1.95) {barrier.\\ cluster\\ (alloc)};
+  \node[mmabar,  minimum width=2.9cm]  (m0) at (6.2, -1.55) {TMA + paired MMA};
+  \node[mmabar,  minimum width=2.9cm]  (m1) at (6.2, -2.35) {peer TMEM + ld};
+  \node[fillbar, minimum width=1.5cm]  (w0) at (8.6, -1.55) {wait::ld};
+  \node[fillbar, minimum width=1.5cm]  (w1) at (8.6, -2.35) {wait::ld};
+  \node[syncbar, minimum width=1.45cm, minimum height=1.32cm] (bd) at (10.35, -1.95) {barrier.\\ cluster\\ (dealloc)};
+  \node[errbar,  minimum width=1.75cm] (d0) at (12.2, -1.55) {dealloc(0)};
+  \node[errbar,  minimum width=1.75cm] (d1) at (12.2, -2.35) {dealloc(1)};
+
+  \draw[->, thick, accentred] (10.35, -2.95) -- (bd.south) node[below, pos=0, font=\scriptsize, text=accentred] {Omitting this barrier traps \code{clusterUnsyncedCtaGroup2} at step~12};
+\end{tikzpicture}
+\caption{Execution timelines behind Theorems~\ref{thm:cutoff-k}--\ref{thm:cutoff-s} and \ctagtwo{} deallocation safety. \textbf{(a)}~At $(S^*, K^*) = (2, 3)$, slot~1 fills concurrently while slot~0 runs \ptx{tcgen05.mma}, and tile~2 wraps onto slot~0 with flipped producer parity \code{wp=1}. \textbf{(b)}~In \ctagtwo{}, omitting the epilogue \ptx{barrier.cluster} lets CTA~0 free shared cluster TMEM before peer CTA~1 drains.}
+\label{fig:timeline}
+\end{figure}
+
+% ============================================================================
+\section{Real-World Blackwell Bug Archaeology (2025--2026)}
+\label{sec:archaeology}
+% ============================================================================
+
+To test whether the automaton catches real production defects rather than synthetic toys, Section~8 of \code{lean/BlackwellAsyncVerify.lean} encodes 7 real-world Blackwell concurrency bug classes (Theorem~4). Each theorem proves two facts jointly: the buggy trace latches the exact \code{FaultReason}, and the repaired trace completes with \code{cleanBlackwellExit = true}.
+
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{NVIDIA/CUTLASS~\#3948 (Generic \ptx{cp.async} without forward proxy fence)~\cite{cutlass_issue_3948}:}
+  A mainloop fills SMEM using non-bulk \ptx{cp.async} (generic proxy) and hands off the stage to \ptx{tcgen05.mma} (async proxy) using only an \ptx{mbarrier}. In \code{traceCutlass3948Bug}, step~3 (\code{dmaChunkComplete 0 128}) leaves slot~0 in \code{modeC1\_FilledGenericDirty}; step~4 (\code{tcgen05MmaStart 0 1}) immediately traps \code{missingFwdProxyFence}. Adding \code{fenceProxyAsync 0} (\ptx{fence.proxy.async.shared::cta}) promotes the slot to \code{asyncVisible} and clears the proof (\id{cutlass\_issue\_3948\_cpasync\_missing\_fwd\_proxy\_fence}).
+
+  \item \textbf{NVIDIA/CUTLASS~\#3947 (TMEM scale-factor overwrite race)~\cite{cutlass_issue_3947}:}
+  In SM100 block-scaled GEMMs, \ptx{tcgen05.cp} copies scale factors from SMEM into TMEM. Launching the next $k$-tile's \ptx{tcgen05.cp} while the current \ptx{tcgen05.mma} is still active (\code{mmaInflight = 1}) corrupts scale factors still being consumed. In \code{traceCutlass3947Bug}, the second \code{tcgen05CpStart} at step~7 traps \code{tmemScaleFactorRace}. Moving that \code{tcgen05CpStart} after \code{tcgen05MmaEnd 0} restores clean exit (\id{cutlass\_issue\_3947\_tmem\_scale\_factor\_overwrite}).
+
+  \item \textbf{NVIDIA/TensorRT-LLM~\#23366 (Transform-warp generic SMEM vs.\ stage-0 TMA refill)~\cite{trtllm_issue_23366}:}
+  Weight-only SM100 GEMMs run dequantization transform warps that access shared memory through the generic proxy on stage buffers subsequently refilled by TMA. In \code{traceTrtllm23366Bug} ($S = 1, K = 2$), Tile~0 finishes TMA fill, \ptx{tcgen05.mma}, and a reverse proxy release (\code{fenceProxyReverse 0}), then a transform warp performs a generic access (\code{genericSmemWrite 0}, step~7) leaving stage~0 \code{genericDirty}. Issuing Tile~1's stage-0 TMA refill (\code{tmaBulkIssue 0 1 128 128}) at step~8 without \code{fenceProxyAsync 0} traps \code{missingFwdProxyFence} directly inside \code{stepTmaBulkIssue}; inserting \code{fenceProxyAsync 0} before the refill lets Tile~1 complete and exit cleanly (\id{trtllm\_issue\_23366\_transform\_warp\_tma\_refill\_proxy}).
+
+  \item \textbf{Triton \code{ProxyFenceInsertion} (Reverse proxy reuse after MMA)~\cite{triton_proxy_fence}:}
+  After \ptx{tcgen05.mma} finishes reading slot~0 (\code{tcgen05MmaEnd 0}), the slot carries \code{proxy = asyncDirty}. Reusing slot~0 on tile~2 with generic \code{cpAsyncGenericIssue 0 1 128 128} without a reverse proxy release traps \code{missingRevProxyFence} at step~7. Inserting \code{fenceProxyReverse 0} resets \code{proxy} to \code{clean} before generic reuse (\id{triton\_reverse\_proxy\_buffer\_reuse\_bug}).
+
+  \item \textbf{NVIDIA/CUTLASS~\#2098 / \#2974 (Missing paired \ptx{tcgen05.fence} before \ptx{tcgen05.ld})~\cite{cutlass_issue_2098,cutlass_issue_2974}:}
+  Transferring a TMEM accumulator from the MMA-issuing warp to epilogue warps requires both \ptx{tcgen05.fence::before\_thread\_sync} and \ptx{tcgen05.fence::after\_thread\_sync}. In \code{traceCutlass2974Bug}, omitting the second fence leaves \code{tcFenceAfterSync = false}, so \code{tcgen05LdIssue} at step~7 traps \code{missingTcgen05Fence}. Restoring \code{tcgen05FenceAfterSync} fixes the epilogue (\id{cutlass\_issue\_2974\_missing\_tcgen05\_thread\_sync\_fence}).
+
+  \item \textbf{Blackwell \ctagtwo{} unsynced cluster TMEM deallocation~\cite{nvidia_ptx_isa_90}:}
+  In \code{traceCtaGroup2DeallocBug}, both peer CTAs allocate TMEM and synchronize at \code{clusterBarrierAlloc}, run the tile, and drain \code{tcgen05WaitLd}, then CTA~0 immediately calls \code{tmemDealloc 0} at step~12 without \code{clusterBarrierDealloc}. The monitor traps \code{clusterUnsyncedCtaGroup2}; inserting \code{clusterBarrierDealloc} before both peer deallocations exits cleanly (\id{cta\_group2\_unsynced\_cluster\_dealloc\_trap}).
+
+  \item \textbf{Classic Blackwell hazards B1, B3, and B4:}
+  Theorem \id{blackwell\_b1\_parity\_b3\_expect\_tx\_b4\_premature\_dealloc} checks three baseline hazards together: (B1)~unflipped \code{waitParity = 0} wrapping on $S = 3, K = 4$ traps \code{wrongWaitParity} at step~14; (B3)~\code{tmaBulkIssue 0 0 128 256} (\code{expectBytes = 128} vs.\ \code{dmaBytes = 256}) traps \code{expectTxMismatch} at step~2; and (B4)~\code{tmemDealloc 0} issued before \code{tcgen05WaitLd} traps \code{prematureTmemDealloc} at step~9.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Bug Archaeology Matrix linking all 7 production Blackwell bug classes to their Lean~4 theorems, executable trace pairs, exact \code{FaultReason}, fault step, and minimal repairs.}
+\label{tab:archaeology}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}p{2.3cm}p{3.45cm}p{2.45cm}p{2.45cm}cp{2.55cm}@{}}
+\toprule
+\textbf{Bug / Source} & \textbf{Lean~4 Theorem} & \textbf{Trace Pair} & \textbf{\code{FaultReason}} & \textbf{Step} & \textbf{Minimal Repair} \\
+\midrule
+CUTLASS \#3948~\cite{cutlass_issue_3948} & \id{cutlass\_issue\_3948\_cpasync\_missing\_fwd\_proxy\_fence} & \id{cutlass\_3948\_\{bug,fixed\}} & \id{missingFwdProxyFence} & 4 & Insert \ptx{fence.proxy.async} \\
+CUTLASS \#3947~\cite{cutlass_issue_3947} & \id{cutlass\_issue\_3947\_tmem\_scale\_factor\_overwrite} & \id{cutlass\_3947\_\{bug,fixed\}} & \id{tmemScaleFactorRace} & 7 & Wait MMA before \ptx{tcgen05.cp} \\
+TRT-LLM \#23366~\cite{trtllm_issue_23366} & \id{trtllm\_issue\_23366\_transform\_warp\_tma\_refill\_proxy} & \id{trtllm\_23366\_\{bug,fixed\}} & \id{missingFwdProxyFence} & 8 & Insert \ptx{fence.proxy.async} before refill \\
+Triton \code{ProxyFence}~\cite{triton_proxy_fence} & \id{triton\_reverse\_proxy\_buffer\_reuse\_bug} & \id{triton\_revproxy\_\{bug,fixed\}} & \id{missingRevProxyFence} & 7 & Insert reverse proxy fence \\
+CUTLASS \#2098/\#2974~\cite{cutlass_issue_2974} & \id{cutlass\_issue\_2974\_missing\_tcgen05\_thread\_sync\_fence} & \id{cutlass\_2974\_\{bug,fixed\}} & \id{missingTcgen05Fence} & 7 & Add \ptx{after\_thread\_sync} \\
+\ctagtwo{} Dealloc~\cite{nvidia_ptx_isa_90} & \id{cta\_group2\_unsynced\_cluster\_dealloc\_trap} & \id{ctagroup2\_dealloc\_\{bug,fixed\}} & \id{clusterUnsyncedCtaGroup2} & 12 & Insert \ptx{barrier.cluster} \\
+B1 / B3 / B4 Classic & \id{blackwell\_b1\_parity\_b3\_expect\_tx\_b4\_premature\_dealloc} & \id{b1\_parity\_wrap\_s3\_k4\_bug.trace}, \id{b3\_expect\_tx\_bug.trace} & \id{wrongWaitParity}, \id{expectTxMismatch}, \id{prematureTmemDealloc} & 14 / 2 / 9 & Flip parity / match \code{tx} / \ptx{wait::ld} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:archaeology} summarizes all 7 classes with exact Lean theorem names and fault steps.
+
+% ============================================================================
+\section{Executable Verification: Native \texttt{sm100check} and Pure-Kernel TCB Discipline}
+\label{sec:executable}
+% ============================================================================
+
+\subsection{Pure-Kernel Trusted Computing Base (TCB)}
+Verification artifacts often widen their TCB silently by calling external SMT solvers or invoking Lean's compiler-trusted decision tactics (\code{native\_decide} and \code{Std.Tactic.BVDecide}, which introduce \code{Lean.ofReduceBool} and \code{Lean.trustCompiler}). Every theorem in our repository is checked strictly inside the Lean~4.36.0 kernel (\code{commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9}):
+\begin{itemize}[leftmargin=*,nosep]
+  \item \textbf{Zero external solvers or reflection axioms:} Zero Mathlib, zero SMT calls, zero \code{sorry}, zero custom \code{axiom}, zero \code{native\_decide}, zero \code{bv\_decide}, zero \code{partial}, and zero \code{unsafe}.
+  \item \textbf{Zero linter warnings:} Both \code{lean/BlackwellAsyncVerify.lean} (2,674~LOC, 76 user theorems = 36 public + 40 private, 67 definitions, 8 types, 763 compiled \code{.olean} constants) and \code{lean/Main.lean} (424~LOC, 125 compiled \code{.olean} constants) elaborate cleanly under \code{-Dlinter.unusedVariables=true -Dlinter.deprecated=true} (5.86\,s and 2.50\,s on Windows~11 AMD64).
+  \item \textbf{Independent paranoid replay and axiom audit:} Replaying both \code{.olean} files through Lean's standalone paranoid checker (\code{leanchecker-paranoid.exe}) exits~0 across all $763 + 125 = 888$ kernel constants (3.14\,s and 1.89\,s). A \code{CoreM} script walking every constant via \code{Lean.collectAxioms} confirms the entire transitive axiom closure is strictly $\{\code{propext}, \code{Classical.choice}, \code{Quot.sound}\}$.
+\end{itemize}
+
+\subsection{Compiling \texttt{sm100check} and Lowering Annotated PTX}
+Because \code{stepBlackwell} and \code{cleanBlackwellExit} are executable Lean~4 functions, compiling \code{lean/Main.lean} via \code{lean -c} and \code{leanc} produces \code{bin/sm100check.exe} directly from the proved transition relation without hand-translating a separate C++ or Python checker.
+
+To show how raw assembly feeds into the checker, consider an annotated PTX excerpt for CUTLASS~\#3948 passed to \code{tools/ptx\_to\_trace.py --check --stages 2 --group 1 --tiles 1}:
+\begin{lstlisting}
+tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [tmem], 64; // @cta=0
+cp.async.ca.shared.global [smem], [gmem], 16; // @stage=0 @parity=0 @expect=128 @dma=128
+// @dma_complete @stage=0 @bytes=128
+// (repaired kernel inserts: fence.proxy.async.shared::cta; // @stage=0 @dir=fwd)
+tcgen05.mma.cta_group::1.kind::f16 [tmem], dA, dB, idesc, p; // @stage=0 @parity=1
+tcgen05.commit.cta_group::1.mbarrier::arrive::one.b64 [bar]; // @stage=0
+tcgen05.fence::before_thread_sync;
+tcgen05.fence::after_thread_sync;
+tcgen05.ld.sync.aligned.32x32b.x1.b32 {r0}, [tmem];
+tcgen05.wait::ld.sync.aligned;
+tcgen05.dealloc.cta_group::1.sync.aligned.b32 tmem, 64; // @cta=0
+\end{lstlisting}
+Running \code{ptx\_to\_trace.py --check} lowers this snippet into the exact 10-op trace \code{cutlass\_3948\_bug.trace} and invokes \code{sm100check.exe}, returning exit code~2 and JSON:
+\begin{lstlisting}
+{"status":"FAIL_FAULT","fault":"missingFwdProxyFence","fault_step":4,"steps":10,...}
+\end{lstlisting}
+Uncommenting the single \ptx{fence.proxy.async.shared::cta} line produces the 11-op repaired trace and returns exit code~0 with \code{"status":"PASS\_CLEAN\_EXIT"}.
+
+\subsection{Live CPU Performance and Anti-DCE Methodology}
+Every timing in Table~\ref{tab:eval} was measured live on a CPU-only host (Windows~11 AMD64) running \code{bin/sm100check.exe}. To prevent dead-code elimination during steady-state benchmarking (\code{--iters 10000}), \code{runBenchIters} accumulates \code{summaryTag res = res.steps + res.finalState.prodIdx + res.finalState.consIdx + faultStep} across every iteration and prints the total \code{checksum} alongside monotonic nanosecond timings from \code{IO.monoNanosNow}.
+
+Across all 14 trace files in \code{traces/}, cold OS process-spawn latency (subprocess startup, file I/O, parsing, checking, and JSON printing) averages $29.55\,\mathrm{ms}$ (median $29.53\,\mathrm{ms}$), while steady-state execution averages $0.803\,\mu\mathrm{s}$ per trace (min $0.167\,\mu\mathrm{s}$, median $0.730\,\mu\mathrm{s}$, max $1.770\,\mu\mathrm{s}$). All 21/21 built-in cases in \code{sm100check --self-test} pass in $0.161\,\mathrm{ms}$ total. On a generated 10,002-operation non-power-of-two prime-stage stress trace ($S = 7, K = 2,499, \ctagone{}$), \code{sm100check --iters 20} finishes in $1.744\,\mathrm{ms}$ per evaluation ($174.4\,\mathrm{ns/op}$) with \code{PASS\_CLEAN\_EXIT} and \code{checksum = 300000}.
+
+\begin{table}[t]
+\centering
+\caption{Live CPU evaluation of native \code{bin/sm100check.exe} on all 14 artifact traces (\code{--iters 10000}) and a 10,002-op prime-stage ($S=7, K=2,499$) stress trace (\code{--iters 20}). Measured live on Windows~11 AMD64.}
+\label{tab:eval}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lcccclrr@{}}
+\toprule
+\textbf{Trace} & $(S, g, K)$ & \textbf{Exit} & \textbf{Steps} & \textbf{FStep} & \textbf{Verdict / Fault} & \textbf{Checksum} & \textbf{Steady ($\mu$s)} \\
+\midrule
+\id{cutlass\_3948\_bug.trace} & $(2,1,1)$ & 2 & 10 & 4 & \id{missingFwdProxyFence} & 150,000 & 0.391 \\
+\id{cutlass\_3948\_fixed.trace} & $(2,1,1)$ & 0 & 11 & -- & \id{PASS\_CLEAN\_EXIT} & 130,000 & 0.751 \\
+\id{cutlass\_3947\_bug.trace} & $(2,1,1)$ & 2 & 14 & 7 & \id{tmemScaleFactorRace} & 230,000 & 0.544 \\
+\id{cutlass\_3947\_fixed.trace} & $(2,1,1)$ & 0 & 14 & -- & \id{PASS\_CLEAN\_EXIT} & 160,000 & 0.770 \\
+\id{trtllm\_23366\_bug.trace} & $(1,1,2)$ & 2 & 16 & 8 & \id{missingFwdProxyFence} & 260,000 & 0.809 \\
+\id{trtllm\_23366\_fixed.trace} & $(1,1,2)$ & 0 & 17 & -- & \id{PASS\_CLEAN\_EXIT} & 210,000 & 1.364 \\
+\id{triton\_revproxy\_bug.trace} & $(1,1,2)$ & 2 & 16 & 7 & \id{missingRevProxyFence} & 250,000 & 0.660 \\
+\id{triton\_revproxy\_fixed.trace} & $(1,1,2)$ & 0 & 17 & -- & \id{PASS\_CLEAN\_EXIT} & 210,000 & 1.312 \\
+\id{cutlass\_2974\_bug.trace} & $(2,1,1)$ & 2 & 9 & 7 & \id{missingTcgen05Fence} & 180,000 & 0.542 \\
+\id{cutlass\_2974\_fixed.trace} & $(2,1,1)$ & 0 & 10 & -- & \id{PASS\_CLEAN\_EXIT} & 120,000 & 0.645 \\
+\id{ctagroup2\_dealloc\_bug.trace} & $(2,2,1)$ & 2 & 13 & 12 & \id{clusterUnsyncedCtaGroup2} & 270,000 & 0.710 \\
+\id{ctagroup2\_dealloc\_fixed.trace} & $(2,2,1)$ & 0 & 14 & -- & \id{PASS\_CLEAN\_EXIT} & 160,000 & 0.811 \\
+\id{b1\_parity\_wrap\_s3\_k4\_bug.trace} & $(3,1,4)$ & 2 & 22 & 14 & \id{wrongWaitParity} & 420,000 & 1.770 \\
+\id{b3\_expect\_tx\_bug.trace} & $(2,1,1)$ & 2 & 10 & 2 & \id{expectTxMismatch} & 120,000 & 0.167 \\
+\midrule
+\textbf{Mean across 14 artifact traces} & -- & -- & 13.8 & -- & 14/14 expected verdicts & -- & \textbf{0.803} \\
+\textbf{Prime-stage stress ($S=7, K=2,499$)} & $(7,1,2499)$ & 0 & 10,002 & -- & \id{PASS\_CLEAN\_EXIT} & 300,000 & \textbf{1,744.0} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Related Work}
+\label{sec:related}
+% ============================================================================
+
+Table~\ref{tab:related} compares our artifact against existing PTX memory models, static GPU verifiers, mechanized Lean~4 GPU tools, and runtime sanitizers as of December 2026.
+
+\paragraph{PTX Memory Models.}
+Lustig, Sahasrabuddhe, and Giroux~\cite{lustig2019ptx} formalized the NVIDIA PTX memory consistency model in Alloy/Herd (ASPLOS '19), defining memory scopes and proxy relations axiomatically. Our automaton specializes their proxy notion into an executable 5-mode state machine for PTX 8.7--9.0's Blackwell \ptx{tcgen05}, TMEM, and \ctagtwo{} instructions.
+
+\paragraph{Static GPU Race Checkers (\texttt{GPUVerify} and \texttt{Faial}).}
+\code{GPUVerify} (Betts et al., OOPSLA '12~\cite{betts2012gpuverify}) checks two-thread barrier-synchronized kernels via Boogie and SMT; \code{Faial} (Cogumbreiro et al., CAV '21~\cite{cogumbreiro2021faial}) checks memory-access protocols compositionally via Z3. Neither models generic vs.\ async shared-memory proxies, signed \ptx{mbarrier} byte transactions, TMEM lifecycles, or \ctagtwo{} cluster barriers.
+
+\paragraph{Mechanized PTX Functional Verification (\texttt{TensorLean}, December 2026).}
+Qiang, Yang, Rong, and Gu~\cite{qiang2026tensorlean} (\code{TensorLean}, arXiv:2612.05654, Columbia University and CertiK) formalize production PTX in Lean~4, construct symbolic happens-before graphs for data-race freedom and termination, and use external SMT solvers together with loop-invariant inference and user assertion hints to verify real-arithmetic functional correctness and floating-point round-off bounds. Across 2,078 kernel instances from FlashAttention-2/3/4, DeepGEMM, and Liger Kernel, \code{TensorLean} proved 1,180 instances correct and found 66 previously unknown bugs. The two efforts sit at opposite ends of the same design space: \code{TensorLean} provides heavyweight per-instance functional and numerical proofs backed by external SMT solvers and hints, whereas our work provides \emph{zero-SMT, pure-kernel} parametric cutoff proofs ($K^*(S)=S+1$, $S^*=2$) and a microsecond compiled Blackwell protocol monitor for \ptx{tcgen05}, bidirectional proxies, TMEM scale-factor races, and \ctagtwo{} clusters.
+
+\paragraph{Production Libraries and Sanitizers.}
+NVIDIA CUTLASS~3.6--4.x~\cite{nvidia_cutlass_4} supplies Blackwell collective mainloops and CuTe wrappers, while \code{compute-sanitizer}~\cite{nvidia_compute_sanitizer} checks live GPU runs dynamically. Neither proves parametric cutoff bounds nor audits cross-proxy protocols statically before execution on silicon.
+
+\begin{table}[t]
+\centering
+\caption{Comparison with related GPU memory-model and verification tools (December 2026).}
+\label{tab:related}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{@{}p{2.35cm}p{2.1cm}p{2.2cm}p{2.05cm}p{2.2cm}p{2.6cm}@{}}
+\toprule
+\textbf{System} & \textbf{Blackwell \ptx{tcgen05} / TMEM} & \textbf{Bidirectional Proxy Model} & \textbf{TCB / Solver} & \textbf{Parametric Cutoffs} & \textbf{Primary Scope} \\
+\midrule
+Lustig et al.~\cite{lustig2019ptx} & Pre-Blackwell & Axiomatic proxy base & Alloy / Herd & Bounded litmus & PTX memory consistency \\
+\code{GPUVerify}~\cite{betts2012gpuverify} & No & No & Boogie + SMT & Two-thread & Static barrier race freedom \\
+\code{Faial}~\cite{cogumbreiro2021faial} & No & No & Z3 SMT & Compositional & Access-protocol DRF \\
+\code{TensorLean}~\cite{qiang2026tensorlean} & Production PTX & Happens-before graph & Lean~4 + external SMT + hints & Per-instance (2,078) & Functional \& FP round-off \\
+\code{compute-sanitizer}~\cite{nvidia_compute_sanitizer} & Runtime on GPU & Partial (schedule-dep.) & Dynamic binary & None & Live GPU runtime checks \\
+\textbf{This work} & \textbf{Full \ptx{tcgen05}, TMEM, \ctagtwo{}} & \textbf{Explicit 4-state fwd \& rev} & \textbf{Pure Lean~4 kernel (0 SMT)} & \textbf{Exact $K^*{=}S{+}1$, $S^*{=}2$} & \textbf{Protocol soundness + $\mu$s checker} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ============================================================================
+\section{Limitations, Ready-to-Run Hardware Litmus Suite, and Future Work}
+\label{sec:limitations}
+% ============================================================================
+
+We state three concrete limits of the current artifact:
+\begin{enumerate}[leftmargin=*,nosep]
+  \item \textbf{Protocol traces, not floating-point equivalence:} Our automaton verifies synchronization, proxy visibility, barrier byte accounting, TMEM exclusion, and cluster deallocation. It does not check matrix math, swizzled descriptor byte offsets, or floating-point rounding error (the domain of tools like \code{TensorLean}~\cite{qiang2026tensorlean}).
+  \item \textbf{Annotated PTX extraction:} \code{tools/ptx\_to\_trace.py} parses inline \code{@stage}/\code{@parity}/\code{@expect}/\code{@dma} comments rather than running full CFG and pointer alias recovery on unannotated \code{nvcc} assembly.
+  \item \textbf{CPU-only validation host (no local B200 GPU):} All Lean~4 proofs, \code{leanchecker-paranoid} replays, \code{sm100check} timings, and \code{ptx\_to\_trace.py} runs in this paper executed live on CPU. No physical Blackwell \smhundred{} GPU was attached to the validation host, so we report zero Blackwell runtime numbers or \code{compute-sanitizer} logs.
+\end{enumerate}
+
+\paragraph{Ready-to-Run \smhundred{} CUDA/PTX Litmus Suite.}
+To let readers with physical B200/GB200 hardware reproduce the four core hardware hazards directly, \code{litmus/} provides 4 minimal CUDA/PTX files, each toggleable via \code{-DFIX\_BUG} and compiled with \code{nvcc -O3 -arch=sm\_100a} for \code{compute-sanitizer --tool racecheck} / \code{synccheck} / \code{memcheck}:
+\begin{itemize}[leftmargin=*,nosep]
+  \item \id{litmus/litmus\_cutlass3948\_cpasync\_proxy.cu}: non-bulk \ptx{cp.async.ca} $\to$ \ptx{mbarrier} $\to$ \ptx{tcgen05.mma} toggling \ptx{fence.proxy.async.shared::cta};
+  \item \id{litmus/litmus\_cutlass3947\_tmem\_sf.cu}: K-tile~1 \ptx{tcgen05.cp} overlapping in-flight K-tile~0 block-scaled \ptx{tcgen05.mma} (\ptx{kind::mxf8f6f4.block\_scale.scale\_vec::1X}) reading \ptx{[tmem\_sf\_a]}/\ptx{[tmem\_sf\_b]} from the same TMEM columns;
+  \item \id{litmus/litmus\_cutlass2974\_tcgen05\_fence.cu}: epilogue \ptx{tcgen05.ld} toggling \ptx{tcgen05.fence::after\_thread\_sync};
+  \item \id{litmus/litmus\_ctagroup2\_dealloc.cu}: 2-CTA \code{\_\_cluster\_dims\_\_(2,1,1)} kernel toggling \ptx{barrier.cluster} before \ptx{tcgen05.dealloc.cta\_group::2}.
+\end{itemize}
+Each file carries an explicit header banner stating that it targets physical \smhundred{} hardware and was not executed locally.
+
+\paragraph{Future Work.}
+Three direct engineering extensions remain: (1)~building an MLIR/PTX CFG lifter that infers ring modulo indices and barrier parities automatically from Triton or CUTLASS IR; (2)~tracking multi-accumulator TMEM column slices and cluster multicast TMA masks inside \code{BlackwellState}; and (3)~running \code{sm100check} as a microsecond protocol pre-filter ahead of SMT-backed functional verifiers.
+
+% ============================================================================
+\section{Conclusion and Artifact Availability}
+\label{sec:conclusion}
+% ============================================================================
+
+Blackwell's \ptx{tcgen05} instructions, TMEM lifecycle, bidirectional proxies, and \ctagtwo{} clusters require protocol checks that neither miss violations via stuttering transitions nor falsely reject valid overlapped ring pipelines. Inside the pure kernel of Lean~4.36.0 (zero Mathlib, zero SMT, zero \code{bv\_decide}, 888 constants replayed by \code{leanchecker-paranoid}), we proved monitor soundness (Theorem~\ref{thm:soundness}), zero-false-positive progress for arbitrary $(S, K)$ (Theorem~\ref{thm:progress}), exact cutoffs $K^*(S) = S + 1$ and $S^* = 2$ (Theorems~\ref{thm:cutoff-k}--\ref{thm:cutoff-s}), and detection plus 1-step repair across 7 real-world 2025--2026 Blackwell bug classes. Compiled directly to \code{sm100check}, the verified transition logic checks all 14 artifact traces in $0.803\,\mu\mathrm{s}$ mean steady-state time and scales to 10,002 ops in $1.744\,\mathrm{ms}$.
+
+\paragraph{One-Command Reproduction.}
+From the artifact root, run:
+\begin{lstlisting}
+python -u -B verify_artifact.py
+\end{lstlisting}
+The script compiles \code{lean/BlackwellAsyncVerify.lean} and \code{lean/Main.lean} with strict linters, replays both modules with \code{leanchecker-paranoid}, audits axioms via \code{CoreM} \code{Lean.collectAxioms}, runs \code{bin/sm100check.exe --self-test} (21/21) and all 14 traces in \code{traces/}, tests \code{tools/ptx\_to\_trace.py --check}, statically checks \code{paper/main.tex} and \code{paper/references.bib}, and writes a deterministic SHA-256 receipt to \code{artifact\_receipt.json}.
+
+\bibliographystyle{plain}
+\bibliography{references}
+
+\end{document}

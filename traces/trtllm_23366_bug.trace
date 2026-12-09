@@ -1,0 +1,18 @@
+# TensorRT-LLM #23366 (BUG): transform-warp generic SMEM access before stage-0 TMA refill without forward proxy fence
+# Run: sm100check --stages 1 --group 1 --tiles 2 trtllm_23366_bug.trace
+tmem_alloc 0
+tma_bulk_issue 0 0 128 128
+dma_complete 0 128
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+fence_proxy_reverse 0
+generic_smem_write 0
+tma_bulk_issue 0 1 128 128
+dma_complete 0 128
+tcgen05_mma_start 0 0
+tcgen05_mma_end 0
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0

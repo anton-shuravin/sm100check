@@ -1,0 +1,15 @@
+# Blackwell cta_group::2 (BUG): TMEM dealloc without cluster barrier synchronization across peer CTAs
+# Run: sm100check --stages 2 --group 2 --tiles 1 ctagroup2_dealloc_bug.trace
+tmem_alloc 0
+tmem_alloc 1
+cluster_barrier_alloc
+tma_bulk_issue 0 0 128 128
+dma_complete 0 128
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0
+tmem_dealloc 1

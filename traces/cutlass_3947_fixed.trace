@@ -1,0 +1,16 @@
+# NVIDIA CUTLASS #3947 (FIXED): tcgen05.cp serialized after tcgen05.mma completes
+# Run: sm100check --stages 2 --group 1 --tiles 1 cutlass_3947_fixed.trace
+tmem_alloc 0
+tma_bulk_issue 0 0 128 128
+dma_complete 0 128
+tcgen05_cp_start
+tcgen05_cp_end
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+tcgen05_cp_start
+tcgen05_cp_end
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0

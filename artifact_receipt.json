@@ -1,0 +1,428 @@
+{
+  "artifact_files": {
+    ".github/workflows/verify.yml": {
+      "bytes": 11908,
+      "sha256": "34f815041a03d2a75d66b3ec81bc94a1b1323f1c828b5a2ee2fc8097bbae102c"
+    },
+    ".gitignore": {
+      "bytes": 324,
+      "sha256": "1145e3ac1270d52192a5289ff74d66135351642fd7288f4b31c2c7bf2dc1b053"
+    },
+    "LICENSE": {
+      "bytes": 1071,
+      "sha256": "5aff7b38a45e3e1941ec932ff4deb91bc769c17849075114d33d013f9388c1e0"
+    },
+    "README.md": {
+      "bytes": 14933,
+      "sha256": "16ef16372f4ca6ef0bd7ab0915343f3f463852cd106e80c89758146045528ea7"
+    },
+    "assets/cutoff_and_benchmarks.png": {
+      "bytes": 247563,
+      "sha256": "eea1306c408b21cf3b508716ec8fe95502e120b8abbb4406d9969a28d64c2c3e"
+    },
+    "assets/hero_cutlass3948_trap.png": {
+      "bytes": 228261,
+      "sha256": "804b8c5c02818e72f98f319db0d326b6d2035938c930532ad989574a981273c3"
+    },
+    "lean/BlackwellAsyncVerify.lean": {
+      "bytes": 113864,
+      "sha256": "06803b2ae38dad2e72fa7ec6b94e564f833186fefd7e805728db4bbdefd61050"
+    },
+    "lean/Main.lean": {
+      "bytes": 18736,
+      "sha256": "34f62697ad3ef3d32ac2375854b83688f428618bd13e16b6571a6802d2fd80c8"
+    },
+    "litmus/litmus_ctagroup2_dealloc.cu": {
+      "bytes": 7670,
+      "sha256": "ea5161e2613a4e82083edd7d3b8c5ee18c185a35430a0b3140f61920f23d343a"
+    },
+    "litmus/litmus_cutlass2974_tcgen05_fence.cu": {
+      "bytes": 6657,
+      "sha256": "8f33430a83630a477f729933c0e824a1f32e74232691a4aa6e25a88576cf30d6"
+    },
+    "litmus/litmus_cutlass3947_tmem_sf.cu": {
+      "bytes": 9038,
+      "sha256": "abd92630502e91e2487b622986afb6598a90a33544405cd1cf790f960d7fd362"
+    },
+    "litmus/litmus_cutlass3948_cpasync_proxy.cu": {
+      "bytes": 8192,
+      "sha256": "5cb494bf50816e4c4b12eaea227c13a6cba756df0ae3d64065ca495c05030b27"
+    },
+    "paper/arxiv_abstract.txt": {
+      "bytes": 1488,
+      "sha256": "19eec787cec181f1861103564a934d1883447ffabc9fa2d7d268fcb1dae8a248"
+    },
+    "paper/arxiv_upload_bundle.zip": {
+      "bytes": 25480,
+      "sha256": "db9a6aabf602b0872cb66294c227e89d8274667681ebb362a0d0bbc3d1f1c295"
+    },
+    "paper/main.tex": {
+      "bytes": 72338,
+      "sha256": "4fe5804617e934ab842de3cd6645a904c44ad4a251a27f8c17b001b146a77bd0"
+    },
+    "paper/references.bib": {
+      "bytes": 7180,
+      "sha256": "92b842d69afa9d743c0b6d7b36840ed8ac5e36b52970b587d59b3e9f41fe68df"
+    },
+    "tools/ptx_to_trace.py": {
+      "bytes": 9952,
+      "sha256": "e241a097f07f7f47339dd7161bd5d2c3a5fdbdd99e4dd81b42825fb6746a0bf2"
+    },
+    "traces/b1_parity_wrap_s3_k4_bug.trace": {
+      "bytes": 844,
+      "sha256": "f4ff4fdaa95f4cc8e1aa1a5f956ed15d596df61caf9efbf53a7bf9bce3fe0356"
+    },
+    "traces/b3_expect_tx_bug.trace": {
+      "bytes": 355,
+      "sha256": "15d18b7f2035e6b852e485ba1ee74b78698422ba9ce4bbe0a8bf8050a8a6daa2"
+    },
+    "traces/ctagroup2_dealloc_bug.trace": {
+      "bytes": 427,
+      "sha256": "5149e94fb4840f7c1bf9d09172369ffd7cfbe3e14ca8ae76defff3892ad995c0"
+    },
+    "traces/ctagroup2_dealloc_fixed.trace": {
+      "bytes": 440,
+      "sha256": "14e0efb0487fb7f2c41a857b9bd52500536d03e1427c3d82c51af2c568e444f6"
+    },
+    "traces/cutlass_2974_bug.trace": {
+      "bytes": 342,
+      "sha256": "4feca9ee4a3d7db42f97947526e6725dcfe192e9f4d665687adf3713bf468396"
+    },
+    "traces/cutlass_2974_fixed.trace": {
+      "bytes": 379,
+      "sha256": "0221a454f5041ebb76bf4f54f4190a58d30583b45edd207811bbc41e39c230c3"
+    },
+    "traces/cutlass_3947_bug.trace": {
+      "bytes": 436,
+      "sha256": "fcb42fd9bda79ce2f008779bfa8b3e7259b7afbc7fa792a6f96b9bb6ca799bd9"
+    },
+    "traces/cutlass_3947_fixed.trace": {
+      "bytes": 418,
+      "sha256": "c443ffe516f48a74a5c5c0dd2c9ea8ddc271759966543ca123a649bc1c587a00"
+    },
+    "traces/cutlass_3948_bug.trace": {
+      "bytes": 370,
+      "sha256": "8cd05d2560d13c75a442ba71f30d9f483c9ffd122d89feba34f72de0289388d6"
+    },
+    "traces/cutlass_3948_fixed.trace": {
+      "bytes": 400,
+      "sha256": "baa504de3649467fb317ab945c9da78f0172815072b4ebfad3d34f9ca37fa7b4"
+    },
+    "traces/triton_revproxy_bug.trace": {
+      "bytes": 531,
+      "sha256": "08066058eda7792d7fa9f22f8903d18c9d605a3ebb595afac26f993b4276caf2"
+    },
+    "traces/triton_revproxy_fixed.trace": {
+      "bytes": 545,
+      "sha256": "b17bab0918d0311a21287ee651e61456fecf13b0b43201ec267784fe400ae4be"
+    },
+    "traces/trtllm_23366_bug.trace": {
+      "bytes": 517,
+      "sha256": "5b35fe8ca7c619c526c05acc97b66ff00c0af3a532c4dd424622c9ce12668106"
+    },
+    "traces/trtllm_23366_fixed.trace": {
+      "bytes": 516,
+      "sha256": "3704d5546120589dc7a91b4b4672dded369d9173a9358c1fd275457119a8c98e"
+    },
+    "verify_artifact.py": {
+      "bytes": 37952,
+      "sha256": "b8187f0978875e76b994880335a8ab861dbfb5f6345fcedf90b4b93dfcb351f0"
+    }
+  },
+  "gate1_lean_pure_kernel": {
+    "axioms_blackwell": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "axioms_main": [
+      "Classical.choice",
+      "Quot.sound",
+      "propext"
+    ],
+    "blackwell_constants": 763,
+    "blackwell_loc": 2674,
+    "compile_blackwell_sec": 5.861,
+    "compile_main_sec": 2.504,
+    "lean_version": "Lean (version 4.36.0, x86_64-w64-windows-gnu, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)",
+    "leanchecker_paranoid": "leanchecker-paranoid.exe",
+    "main_constants": 125,
+    "main_loc": 424,
+    "paranoid_blackwell_sec": 3.143,
+    "paranoid_main_sec": 1.89,
+    "total_constants_replayed": 888,
+    "user_theorems_private": 40,
+    "user_theorems_public": 36,
+    "user_theorems_total": 76,
+    "warnings": 0
+  },
+  "gate2_sm100check_native": {
+    "max_steady_us": 1.77,
+    "mean_cold_ms": 29.55,
+    "mean_steady_us": 0.803,
+    "median_steady_us": 0.73,
+    "min_steady_us": 0.167,
+    "self_test_passed": 21,
+    "self_test_total": 21,
+    "self_test_total_eval_ns": 160800,
+    "stress_10002_checksum": 300000,
+    "stress_10002_s7_ms": 1.744,
+    "traces": [
+      {
+        "checksum": 150000,
+        "cold_ms": 27.27,
+        "exit_code": 2,
+        "fault": "missingFwdProxyFence",
+        "fault_step": 4,
+        "group": 1,
+        "stages": 2,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.391,
+        "steps": 10,
+        "tiles": 1,
+        "trace": "cutlass_3948_bug.trace"
+      },
+      {
+        "checksum": 130000,
+        "cold_ms": 30.11,
+        "exit_code": 0,
+        "fault": null,
+        "fault_step": null,
+        "group": 1,
+        "stages": 2,
+        "status": "PASS_CLEAN_EXIT",
+        "steady_us": 0.751,
+        "steps": 11,
+        "tiles": 1,
+        "trace": "cutlass_3948_fixed.trace"
+      },
+      {
+        "checksum": 230000,
+        "cold_ms": 29.45,
+        "exit_code": 2,
+        "fault": "tmemScaleFactorRace",
+        "fault_step": 7,
+        "group": 1,
+        "stages": 2,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.544,
+        "steps": 14,
+        "tiles": 1,
+        "trace": "cutlass_3947_bug.trace"
+      },
+      {
+        "checksum": 160000,
+        "cold_ms": 33.01,
+        "exit_code": 0,
+        "fault": null,
+        "fault_step": null,
+        "group": 1,
+        "stages": 2,
+        "status": "PASS_CLEAN_EXIT",
+        "steady_us": 0.77,
+        "steps": 14,
+        "tiles": 1,
+        "trace": "cutlass_3947_fixed.trace"
+      },
+      {
+        "checksum": 260000,
+        "cold_ms": 28.87,
+        "exit_code": 2,
+        "fault": "missingFwdProxyFence",
+        "fault_step": 8,
+        "group": 1,
+        "stages": 1,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.809,
+        "steps": 16,
+        "tiles": 2,
+        "trace": "trtllm_23366_bug.trace"
+      },
+      {
+        "checksum": 210000,
+        "cold_ms": 29.05,
+        "exit_code": 0,
+        "fault": null,
+        "fault_step": null,
+        "group": 1,
+        "stages": 1,
+        "status": "PASS_CLEAN_EXIT",
+        "steady_us": 1.364,
+        "steps": 17,
+        "tiles": 2,
+        "trace": "trtllm_23366_fixed.trace"
+      },
+      {
+        "checksum": 250000,
+        "cold_ms": 29.9,
+        "exit_code": 2,
+        "fault": "missingRevProxyFence",
+        "fault_step": 7,
+        "group": 1,
+        "stages": 1,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.66,
+        "steps": 16,
+        "tiles": 2,
+        "trace": "triton_revproxy_bug.trace"
+      },
+      {
+        "checksum": 210000,
+        "cold_ms": 28.68,
+        "exit_code": 0,
+        "fault": null,
+        "fault_step": null,
+        "group": 1,
+        "stages": 1,
+        "status": "PASS_CLEAN_EXIT",
+        "steady_us": 1.312,
+        "steps": 17,
+        "tiles": 2,
+        "trace": "triton_revproxy_fixed.trace"
+      },
+      {
+        "checksum": 180000,
+        "cold_ms": 27.6,
+        "exit_code": 2,
+        "fault": "missingTcgen05Fence",
+        "fault_step": 7,
+        "group": 1,
+        "stages": 2,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.542,
+        "steps": 9,
+        "tiles": 1,
+        "trace": "cutlass_2974_bug.trace"
+      },
+      {
+        "checksum": 120000,
+        "cold_ms": 29.85,
+        "exit_code": 0,
+        "fault": null,
+        "fault_step": null,
+        "group": 1,
+        "stages": 2,
+        "status": "PASS_CLEAN_EXIT",
+        "steady_us": 0.645,
+        "steps": 10,
+        "tiles": 1,
+        "trace": "cutlass_2974_fixed.trace"
+      },
+      {
+        "checksum": 270000,
+        "cold_ms": 30.97,
+        "exit_code": 2,
+        "fault": "clusterUnsyncedCtaGroup2",
+        "fault_step": 12,
+        "group": 2,
+        "stages": 2,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.71,
+        "steps": 13,
+        "tiles": 1,
+        "trace": "ctagroup2_dealloc_bug.trace"
+      },
+      {
+        "checksum": 160000,
+        "cold_ms": 30.11,
+        "exit_code": 0,
+        "fault": null,
+        "fault_step": null,
+        "group": 2,
+        "stages": 2,
+        "status": "PASS_CLEAN_EXIT",
+        "steady_us": 0.811,
+        "steps": 14,
+        "tiles": 1,
+        "trace": "ctagroup2_dealloc_fixed.trace"
+      },
+      {
+        "checksum": 420000,
+        "cold_ms": 29.6,
+        "exit_code": 2,
+        "fault": "wrongWaitParity",
+        "fault_step": 14,
+        "group": 1,
+        "stages": 3,
+        "status": "FAIL_FAULT",
+        "steady_us": 1.77,
+        "steps": 22,
+        "tiles": 4,
+        "trace": "b1_parity_wrap_s3_k4_bug.trace"
+      },
+      {
+        "checksum": 120000,
+        "cold_ms": 29.18,
+        "exit_code": 2,
+        "fault": "expectTxMismatch",
+        "fault_step": 2,
+        "group": 1,
+        "stages": 2,
+        "status": "FAIL_FAULT",
+        "steady_us": 0.167,
+        "steps": 10,
+        "tiles": 1,
+        "trace": "b3_expect_tx_bug.trace"
+      }
+    ],
+    "traces_verified": 14
+  },
+  "gate3_ptx_to_trace": {
+    "buggy_exit_code": 2,
+    "buggy_fault": "missingFwdProxyFence",
+    "buggy_fault_step": 4,
+    "fixed_exit_code": 0,
+    "fixed_status": "PASS_CLEAN_EXIT"
+  },
+  "gate4_paper_litmus_hygiene": {
+    "arxiv_abstract_txt_chars": 1487,
+    "bib_entries": 16,
+    "citations_verified": 16,
+    "latex_abstract_plain_chars": 1489,
+    "lean_theorems_cited_and_verified": [
+      "blackwell_b1_parity_b3_expect_tx_b4_premature_dealloc",
+      "countMmaReading_replicate_init",
+      "countMmaReading_set_dec",
+      "countMmaReading_set_inc",
+      "countMmaReading_set_same",
+      "cross_stage_overlap_cutoff_s2",
+      "cta_group2_unsynced_cluster_dealloc_trap",
+      "cutlass_issue_2974_missing_tcgen05_thread_sync_fence",
+      "cutlass_issue_3947_tmem_scale_factor_overwrite",
+      "cutlass_issue_3948_cpasync_missing_fwd_proxy_fence",
+      "expectedStagesAfter_set_succ",
+      "mbar_arrive_complete_comm",
+      "mbar_empty_flip",
+      "mbar_full_cycle",
+      "mbar_multichunk_underflow_deadlocks",
+      "mbar_tx_mismatch_deadlocks",
+      "monitor_soundness_smem_proxy_tmem_safety",
+      "parity_complement",
+      "repeatTiles_unflipped_eq_canonical",
+      "ring_wrap_cutoff_necessity_and_sufficiency",
+      "runBlackwell_preserves_inv",
+      "skewed_overlap_pipelines_clean_exit",
+      "slotVisits_succ",
+      "stageValid_exact_5mode_partition",
+      "stepBlackwell_absorbing",
+      "stepBlackwell_preserves_inv",
+      "sticky_fault_absorbing",
+      "triton_reverse_proxy_buffer_reuse_bug",
+      "trtllm_issue_23366_transform_warp_tma_refill_proxy",
+      "zero_false_positive_cpasync_fenced_pipeline_progress",
+      "zero_false_positive_tma_pipeline_progress"
+    ],
+    "litmus_kernels_verified": 4,
+    "refs_verified": 18,
+    "temp_or_pyc_leftovers": 0,
+    "unicode_em_en_dashes": 0
+  },
+  "hardware_disclosure": "All Lean 4 proofs, leanchecker-paranoid replays, sm100check.exe timings, and ptx_to_trace.py checks executed live on a CPU-only host. litmus/*.cu kernels are ready-to-run on physical NVIDIA Blackwell sm_100a hardware and were NOT executed locally.",
+  "host": {
+    "machine": "AMD64",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.13.15"
+  },
+  "overall_status": "ALL_GATES_PASS",
+  "schema_version": "1.0"
+}

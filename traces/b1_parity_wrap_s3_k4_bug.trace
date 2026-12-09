@@ -1,0 +1,28 @@
+# Blackwell Bug B1 (Cutoff Theorem K* = S + 1 = 4 for S = 3): unflipped waitParity = 0 on ring wrap
+# Run: sm100check --stages 3 --group 1 --tiles 4 b1_parity_wrap_s3_k4_bug.trace
+tmem_alloc 0
+# Tile 0 -> stage 0, epoch 0 (parity 0 OK)
+tma_bulk_issue 0 0 128 128
+dma_complete 0 128
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+# Tile 1 -> stage 1, epoch 0 (parity 0 OK)
+tma_bulk_issue 1 0 128 128
+dma_complete 1 128
+tcgen05_mma_start 1 1
+tcgen05_mma_end 1
+# Tile 2 -> stage 2, epoch 0 (parity 0 OK)
+tma_bulk_issue 2 0 128 128
+dma_complete 2 128
+tcgen05_mma_start 2 1
+tcgen05_mma_end 2
+# Tile 3 -> wraps to stage 0, epoch 1 (BUG: passes waitParity=0 instead of 1!)
+tma_bulk_issue 0 0 128 128
+dma_complete 0 128
+tcgen05_mma_start 0 0
+tcgen05_mma_end 0
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0

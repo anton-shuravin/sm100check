@@ -1,0 +1,22 @@
+# Build outputs & local binaries (attach pre-built binaries to GitHub Releases)
+bin/
+*.olean
+*.ilean
+*.c
+.tmp_*/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+
+# LaTeX build artifacts
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.fdb_latexmk
+paper/*.fls
+paper/*.log
+paper/*.out
+paper/*.synctex.gz
+paper/*.toc
+paper/*.pdf

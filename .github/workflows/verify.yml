@@ -1,0 +1,243 @@
+name: Verify Lean 4.36.0 Proofs and Native sm100check
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-lean-and-checker:
+    name: Pure-Kernel Lean 4.36.0 + Paranoid Replay + Native sm100check
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install elan and Lean 4.36.0 toolchain
+        run: |
+          set -euo pipefail
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain leanprover/lean4:v4.36.0
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify exact Lean 4.36.0 version
+        run: |
+          set -euo pipefail
+          lean --version
+          lean --version | grep -q "version 4.36.0"
+
+      - name: Compile Lean modules with strict linters (0 warnings) and emit C
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/sm100check_build"
+          mkdir -p "$BUILD_DIR"
+          export LEAN_PATH="$BUILD_DIR:${LEAN_PATH:-}"
+
+          OUT_BW="$(lean -R lean \
+            -Dlinter.unusedVariables=true \
+            -Dlinter.deprecated=true \
+            -o "$BUILD_DIR/BlackwellAsyncVerify.olean" \
+            -c "$BUILD_DIR/BlackwellAsyncVerify.c" \
+            lean/BlackwellAsyncVerify.lean 2>&1)"
+          if [ -n "$OUT_BW" ]; then
+            echo "Unexpected output/warnings compiling BlackwellAsyncVerify.lean:"
+            echo "$OUT_BW"
+            exit 1
+          fi
+
+          OUT_MAIN="$(lean -R lean \
+            -Dlinter.unusedVariables=true \
+            -Dlinter.deprecated=true \
+            -o "$BUILD_DIR/Main.olean" \
+            -c "$BUILD_DIR/Main.c" \
+            lean/Main.lean 2>&1)"
+          if [ -n "$OUT_MAIN" ]; then
+            echo "Unexpected output/warnings compiling Main.lean:"
+            echo "$OUT_MAIN"
+            exit 1
+          fi
+          echo "PASS: 0 warnings on BlackwellAsyncVerify.lean and Main.lean"
+
+      - name: Replay both modules with leanchecker-paranoid and audit axioms
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/sm100check_build"
+          export LEAN_PATH="$BUILD_DIR:${LEAN_PATH:-}"
+          LEAN_PREFIX="$(lean --print-prefix)"
+          LCP="$LEAN_PREFIX/bin/leanchecker-paranoid"
+          if [ ! -x "$LCP" ]; then
+            LCP="$(command -v leanchecker-paranoid)"
+          fi
+
+          "$LCP" BlackwellAsyncVerify
+          "$LCP" Main
+          echo "PASS: leanchecker-paranoid replayed BlackwellAsyncVerify and Main"
+
+          cat > "$BUILD_DIR/AuditAxioms.lean" <<'EOF'
+          import Lean
+          open Lean
+
+          def collectForNames (names : Array Name) : CoreM (List String) := do
+            let mut acc : NameSet := {}
+            for nm in names do
+              let axs ← Lean.collectAxioms nm
+              for a in axs do
+                acc := acc.insert a
+            return acc.toList.map Name.toString
+
+          def main : IO Unit := do
+            initSearchPath (← findSysroot)
+            let env ← importModules #[{ module := `BlackwellAsyncVerify }, { module := `Main }] {}
+            let bModIdx := env.getModuleIdx? `BlackwellAsyncVerify |>.get!
+            let mModIdx := env.getModuleIdx? `Main |>.get!
+            let bData := env.header.moduleData[bModIdx.toNat]!
+            let mData := env.header.moduleData[mModIdx.toNat]!
+            let ctx : Core.Context := { fileName := "<audit>", fileMap := default }
+            let (axB, _) ← Core.CoreM.toIO (collectForNames bData.constNames) ctx { env := env }
+            let (axM, _) ← Core.CoreM.toIO (collectForNames mData.constNames) ctx { env := env }
+            IO.println ("BLACKWELL_CONSTS=" ++ toString bData.constNames.size)
+            IO.println ("MAIN_CONSTS=" ++ toString mData.constNames.size)
+            IO.println ("AXIOMS_B=" ++ String.intercalate "," axB)
+            IO.println ("AXIOMS_M=" ++ String.intercalate "," axM)
+          EOF
+
+          python3 -u -B - "$BUILD_DIR/AuditAxioms.lean" <<'PY'
+          import subprocess, sys
+          r = subprocess.run(["lean", "--run", sys.argv[1]], capture_output=True, text=True, check=True)
+          print(r.stdout.strip())
+          kv = dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+          allowed = {"propext", "Classical.choice", "Quot.sound"}
+          ax_b = {x for x in kv["AXIOMS_B"].split(",") if x}
+          ax_m = {x for x in kv["AXIOMS_M"].split(",") if x}
+          assert ax_b.issubset(allowed), f"Disallowed BlackwellAsyncVerify axioms: {ax_b}"
+          assert ax_m.issubset(allowed), f"Disallowed Main axioms: {ax_m}"
+          assert int(kv["BLACKWELL_CONSTS"]) == 763, kv
+          assert int(kv["MAIN_CONSTS"]) == 125, kv
+          print("PASS: 888 kernel constants, standard axioms only:", sorted(ax_b))
+          PY
+
+      - name: Compile native Linux sm100check binary (leanc -O3 -DNDEBUG)
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/sm100check_build"
+          leanc -O3 -DNDEBUG \
+            "$BUILD_DIR/BlackwellAsyncVerify.c" \
+            "$BUILD_DIR/Main.c" \
+            -o "$BUILD_DIR/sm100check"
+          chmod +x "$BUILD_DIR/sm100check"
+          ls -lh "$BUILD_DIR/sm100check"
+
+      - name: Run sm100check --self-test (21/21), all 14/14 traces, and ptx_to_trace.py --check
+        run: |
+          set -euo pipefail
+          BUILD_DIR="$RUNNER_TEMP/sm100check_build"
+          CHECKER="$BUILD_DIR/sm100check"
+
+          python3 -u -B - "$CHECKER" "$BUILD_DIR" <<'PY'
+          import json
+          import pathlib
+          import subprocess
+          import sys
+
+          checker = sys.argv[1]
+          build_dir = pathlib.Path(sys.argv[2])
+          root = pathlib.Path.cwd()
+
+          # 1. Built-in self-test (21/21)
+          r_st = subprocess.run([checker, "--self-test"], capture_output=True, text=True, check=True)
+          st = json.loads(r_st.stdout.strip())
+          assert st["passed"] == 21 and st["failed"] == 0 and st["total"] == 21, st
+          print(f"PASS: --self-test {st['passed']}/{st['total']} ({st['total_eval_ns']/1e6:.3f} ms)")
+
+          # 2. All 14 regression traces in traces/
+          trace_specs = [
+              ("cutlass_3948_bug.trace", 2, 1, 1, 2, "FAIL_FAULT", "missingFwdProxyFence", 4, 10),
+              ("cutlass_3948_fixed.trace", 2, 1, 1, 0, "PASS_CLEAN_EXIT", None, None, 11),
+              ("cutlass_3947_bug.trace", 2, 1, 1, 2, "FAIL_FAULT", "tmemScaleFactorRace", 7, 14),
+              ("cutlass_3947_fixed.trace", 2, 1, 1, 0, "PASS_CLEAN_EXIT", None, None, 14),
+              ("trtllm_23366_bug.trace", 1, 1, 2, 2, "FAIL_FAULT", "missingFwdProxyFence", 8, 16),
+              ("trtllm_23366_fixed.trace", 1, 1, 2, 0, "PASS_CLEAN_EXIT", None, None, 17),
+              ("triton_revproxy_bug.trace", 1, 1, 2, 2, "FAIL_FAULT", "missingRevProxyFence", 7, 16),
+              ("triton_revproxy_fixed.trace", 1, 1, 2, 0, "PASS_CLEAN_EXIT", None, None, 17),
+              ("cutlass_2974_bug.trace", 2, 1, 1, 2, "FAIL_FAULT", "missingTcgen05Fence", 7, 9),
+              ("cutlass_2974_fixed.trace", 2, 1, 1, 0, "PASS_CLEAN_EXIT", None, None, 10),
+              ("ctagroup2_dealloc_bug.trace", 2, 2, 1, 2, "FAIL_FAULT", "clusterUnsyncedCtaGroup2", 12, 13),
+              ("ctagroup2_dealloc_fixed.trace", 2, 2, 1, 0, "PASS_CLEAN_EXIT", None, None, 14),
+              ("b1_parity_wrap_s3_k4_bug.trace", 3, 1, 4, 2, "FAIL_FAULT", "wrongWaitParity", 14, 22),
+              ("b3_expect_tx_bug.trace", 2, 1, 1, 2, "FAIL_FAULT", "expectTxMismatch", 2, 10),
+          ]
+          actual_traces = sorted(p.name for p in (root / "traces").glob("*.trace"))
+          expected_traces = sorted(s[0] for s in trace_specs)
+          assert actual_traces == expected_traces, f"Trace set mismatch: {actual_traces} vs {expected_traces}"
+
+          for fname, stages, group, tiles, exp_rc, exp_status, exp_fault, exp_fstep, exp_steps in trace_specs:
+              r = subprocess.run(
+                  [checker, "--stages", str(stages), "--group", str(group), "--tiles", str(tiles),
+                   "--iters", "1000", str(root / "traces" / fname)],
+                  capture_output=True, text=True,
+              )
+              assert r.returncode == exp_rc, f"{fname}: rc={r.returncode} != {exp_rc} ({r.stdout})"
+              d = json.loads(r.stdout.strip())
+              assert d["status"] == exp_status, (fname, d)
+              assert d["fault"] == exp_fault, (fname, d)
+              assert d["fault_step"] == exp_fstep, (fname, d)
+              assert d["steps"] == exp_steps, (fname, d)
+              assert d["checksum"] > 0, (fname, d)
+          print(f"PASS: 14/14 traces verified against exact expected verdicts")
+
+          # 3. End-to-end tools/ptx_to_trace.py --check
+          ptx_bug = build_dir / "cutlass_3948_bug.ptx"
+          ptx_fix = build_dir / "cutlass_3948_fixed.ptx"
+          ptx_bug.write_text(
+              "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [tmem], 64; // @cta=0\n"
+              "cp.async.ca.shared.global [smem], [gmem], 16; // @stage=0 @parity=0 @expect=128 @dma=128\n"
+              "// @dma_complete @stage=0 @bytes=128\n"
+              "tcgen05.mma.cta_group::1.kind::f16 [tmem], dA, dB, idesc, p; // @stage=0 @parity=1\n"
+              "tcgen05.commit.cta_group::1.mbarrier::arrive::one.b64 [bar]; // @stage=0\n"
+              "tcgen05.fence::before_thread_sync;\n"
+              "tcgen05.fence::after_thread_sync;\n"
+              "tcgen05.ld.sync.aligned.32x32b.x1.b32 {r0}, [tmem];\n"
+              "tcgen05.wait::ld.sync.aligned;\n"
+              "tcgen05.dealloc.cta_group::1.sync.aligned.b32 tmem, 64; // @cta=0\n",
+              encoding="utf-8",
+          )
+          ptx_fix.write_text(
+              "tcgen05.alloc.cta_group::1.sync.aligned.shared::cta.b32 [tmem], 64; // @cta=0\n"
+              "cp.async.ca.shared.global [smem], [gmem], 16; // @stage=0 @parity=0 @expect=128 @dma=128\n"
+              "// @dma_complete @stage=0 @bytes=128\n"
+              "fence.proxy.async.shared::cta; // @stage=0 @dir=fwd\n"
+              "tcgen05.mma.cta_group::1.kind::f16 [tmem], dA, dB, idesc, p; // @stage=0 @parity=1\n"
+              "tcgen05.commit.cta_group::1.mbarrier::arrive::one.b64 [bar]; // @stage=0\n"
+              "tcgen05.fence::before_thread_sync;\n"
+              "tcgen05.fence::after_thread_sync;\n"
+              "tcgen05.ld.sync.aligned.32x32b.x1.b32 {r0}, [tmem];\n"
+              "tcgen05.wait::ld.sync.aligned;\n"
+              "tcgen05.dealloc.cta_group::1.sync.aligned.b32 tmem, 64; // @cta=0\n",
+              encoding="utf-8",
+          )
+          r_bug = subprocess.run(
+              [sys.executable, "-B", str(root / "tools" / "ptx_to_trace.py"),
+               "--check", "--checker", checker, "--stages", "2", "--group", "1", "--tiles", "1", str(ptx_bug)],
+              capture_output=True, text=True,
+          )
+          assert r_bug.returncode == 2, (r_bug.returncode, r_bug.stdout, r_bug.stderr)
+          d_bug = json.loads(r_bug.stdout.strip())
+          assert d_bug["fault"] == "missingFwdProxyFence" and d_bug["fault_step"] == 4, d_bug
+
+          r_fix = subprocess.run(
+              [sys.executable, "-B", str(root / "tools" / "ptx_to_trace.py"),
+               "--check", "--checker", checker, "--stages", "2", "--group", "1", "--tiles", "1", str(ptx_fix)],
+              capture_output=True, text=True,
+          )
+          assert r_fix.returncode == 0, (r_fix.returncode, r_fix.stdout, r_fix.stderr)
+          d_fix = json.loads(r_fix.stdout.strip())
+          assert d_fix["status"] == "PASS_CLEAN_EXIT" and d_fix["steps"] == 11, d_fix
+          print("PASS: tools/ptx_to_trace.py --check verified end-to-end (bug + 1-line fix)")
+          PY

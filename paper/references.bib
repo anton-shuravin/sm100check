@@ -1,0 +1,147 @@
+@manual{nvidia_ptx_isa_90,
+  title        = {Parallel Thread Execution ISA Version 8.7--9.0},
+  author       = {{NVIDIA Corporation}},
+  organization = {NVIDIA Corporation},
+  year         = {2025--2026},
+  url          = {https://docs.nvidia.com/cuda/parallel-thread-execution/},
+  note         = {CUDA Toolkit Documentation; introduces Blackwell \texttt{sm\_100a}/\texttt{sm\_103a}, \texttt{tcgen05}, TMEM lifecycle, and cross-proxy memory consistency rules}
+}
+
+@manual{nvidia_blackwell_tuning,
+  title        = {NVIDIA Blackwell Tuning Guide},
+  author       = {{NVIDIA Corporation}},
+  organization = {NVIDIA Corporation},
+  year         = {2025},
+  url          = {https://docs.nvidia.com/cuda/blackwell-tuning-guide/},
+  note         = {CUDA Toolkit Documentation covering B200/GB200 (\texttt{sm\_100a}) and B300/GB300 (\texttt{sm\_103a}) warp-specialized pipelines and 2-CTA clusters}
+}
+
+@manual{nvidia_compute_sanitizer,
+  title        = {Compute Sanitizer User Manual},
+  author       = {{NVIDIA Corporation}},
+  organization = {NVIDIA Corporation},
+  year         = {2025},
+  url          = {https://docs.nvidia.com/compute-sanitizer/},
+  note         = {Dynamic verification suite (\texttt{memcheck}, \texttt{racecheck}, \texttt{synccheck}, \texttt{initcheck})}
+}
+
+@misc{nvidia_cutlass_4,
+  title        = {{CUTLASS}: {CUDA} Templates for Linear Algebra Subroutines (Versions 3.6--4.x)},
+  author       = {{NVIDIA Corporation}},
+  year         = {2025--2026},
+  howpublished = {\url{https://github.com/NVIDIA/cutlass}},
+  note         = {Blackwell \texttt{sm\_100a} collective mainloops, CuTe DSL, and \texttt{tcgen05} GEMM templates}
+}
+
+@misc{cutlass_issue_3948,
+  title        = {{NVIDIA/CUTLASS} Issue \#3948: {[BUG]} {SM100} \texttt{cp.async} mainloop: no \texttt{fence.proxy.async} between \texttt{cp.async}-filled stages and \texttt{tcgen05.mma}},
+  author       = {{NVIDIA CUTLASS Contributors}},
+  year         = {2026},
+  howpublished = {\url{https://github.com/NVIDIA/cutlass/issues/3948}},
+  note         = {GitHub issue report documenting missing forward generic-to-async proxy fence}
+}
+
+@misc{cutlass_issue_3947,
+  title        = {{NVIDIA/CUTLASS} Issue \#3947: {[BUG]} {SM100} block-scaled {GEMM}: the next $k$-tile's \texttt{tcgen05.cp} overwrites {TMEM} scale factors},
+  author       = {{NVIDIA CUTLASS Contributors}},
+  year         = {2026},
+  howpublished = {\url{https://github.com/NVIDIA/cutlass/issues/3947}},
+  note         = {GitHub issue report documenting asynchronous \texttt{tcgen05.cp} vs.\ \texttt{tcgen05.mma} TMEM write-after-read hazard}
+}
+
+@misc{cutlass_issue_2098,
+  title        = {{NVIDIA/CUTLASS} Issue \#2098: {[BUG]} Is \texttt{tcgen05.fence} supported by {Cutlass}-3.8.0?},
+  author       = {{NVIDIA CUTLASS Contributors}},
+  year         = {2025},
+  howpublished = {\url{https://github.com/NVIDIA/cutlass/issues/2098}},
+  note         = {GitHub issue tracking \texttt{tcgen05.fence} wrapper availability on Blackwell}
+}
+
+@misc{cutlass_issue_2974,
+  title        = {{NVIDIA/CUTLASS} Issue \#2974: {[QST]} Missing \texttt{tcgen05.fence::before\_thread\_sync}},
+  author       = {{NVIDIA CUTLASS Contributors}},
+  year         = {2025--2026},
+  howpublished = {\url{https://github.com/NVIDIA/cutlass/issues/2974}},
+  note         = {GitHub issue analyzing paired \texttt{tcgen05.fence::before\_thread\_sync} and \texttt{tcgen05.fence::after\_thread\_sync} ordering across barriers}
+}
+
+@misc{trtllm_issue_23366,
+  title        = {{NVIDIA/TensorRT-LLM} Issue \#23366: {[Bug]}: {SM100} weight-only {GEMM}: no proxy fence between the transform warps' shared-memory reads and the {TMA} refill of the same stage},
+  author       = {{NVIDIA TensorRT-LLM Contributors}},
+  year         = {2026},
+  howpublished = {\url{https://github.com/NVIDIA/TensorRT-LLM/issues/23366}},
+  note         = {GitHub issue report on missing cross-proxy fence between transform warp generic shared-memory operations and TMA async-proxy traffic}
+}
+
+@misc{triton_proxy_fence,
+  title        = {Triton {GPU} Compiler: \texttt{ProxyFenceInsertion} Pass for Asynchronous Shared-Memory Pipelines},
+  author       = {{Triton Contributors}},
+  year         = {2025--2026},
+  howpublished = {\url{https://github.com/triton-lang/triton}},
+  note         = {Compiler pass inserting generic/async proxy fences around Hopper and Blackwell tensor-core pipelines}
+}
+
+@article{qiang2026tensorlean,
+  title        = {{TensorLean}: Formal Verification of Production {GPU} Kernels},
+  author       = {Qiang, Wei and Yang, Ganxiang and Rong, Yi and Gu, Ronghui},
+  journal      = {arXiv preprint arXiv:2612.05654},
+  year         = {2026},
+  month        = dec,
+  url          = {https://arxiv.org/abs/2612.05654}
+}
+
+@inproceedings{lustig2019ptx,
+  title        = {A Formal Analysis of the {NVIDIA} {PTX} Memory Consistency Model},
+  author       = {Lustig, Daniel and Sahasrabuddhe, Sameer and Giroux, Olivier},
+  booktitle    = {Proceedings of the Twenty-Fourth International Conference on Architectural Support for Programming Languages and Operating Systems (ASPLOS '19)},
+  pages        = {257--270},
+  year         = {2019},
+  publisher    = {ACM},
+  doi          = {10.1145/3297858.3304043}
+}
+
+@inproceedings{betts2012gpuverify,
+  title        = {{GPUVerify}: A Verifier for {GPU} Kernels},
+  author       = {Betts, Adam and Chong, Nathan and Donaldson, Alastair F. and Qadeer, Shaz and Thomson, Paul},
+  booktitle    = {Proceedings of the ACM International Conference on Object Oriented Programming Systems Languages and Applications (OOPSLA '12)},
+  pages        = {113--132},
+  year         = {2012},
+  publisher    = {ACM},
+  doi          = {10.1145/2384616.2384625}
+}
+
+@inproceedings{cogumbreiro2021faial,
+  title        = {Checking Data-Race Freedom of {GPU} Kernels, Compositionally},
+  author       = {Cogumbreiro, Tiago and Lange, Julien and Liew Zhen Rong, Dennis and Zicarelli, Hannah},
+  booktitle    = {Proceedings of the 33rd International Conference on Computer Aided Verification (CAV '21)},
+  series       = {Lecture Notes in Computer Science},
+  volume       = {12759},
+  pages        = {403--426},
+  year         = {2021},
+  publisher    = {Springer},
+  doi          = {10.1007/978-3-030-81685-8_19}
+}
+
+@inproceedings{demoura2021lean4,
+  title        = {The {Lean 4} Theorem Prover and Programming Language},
+  author       = {de Moura, Leonardo and Ullrich, Sebastian},
+  booktitle    = {Proceedings of the 28th International Conference on Automated Deduction (CADE-28)},
+  series       = {Lecture Notes in Computer Science},
+  volume       = {12699},
+  pages        = {625--635},
+  year         = {2021},
+  publisher    = {Springer},
+  doi          = {10.1007/978-3-030-79876-5_37}
+}
+
+@inproceedings{emerson2000cutoff,
+  title        = {Reducing Model Checking of the Many to the Few},
+  author       = {Emerson, E. Allen and Kahlon, Vineet},
+  booktitle    = {Proceedings of the 17th International Conference on Automated Deduction (CADE-17)},
+  series       = {Lecture Notes in Computer Science},
+  volume       = {1831},
+  pages        = {236--254},
+  year         = {2000},
+  publisher    = {Springer},
+  doi          = {10.1007/10721959_19}
+}

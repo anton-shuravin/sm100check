@@ -1,0 +1,12 @@
+# Blackwell Bug B3: expect_tx (128 bytes) != dma_bytes (256 bytes) deadlock mismatch
+# Run: sm100check --stages 2 --group 1 --tiles 1 b3_expect_tx_bug.trace
+tmem_alloc 0
+tma_bulk_issue 0 0 128 256
+dma_complete 0 256
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0

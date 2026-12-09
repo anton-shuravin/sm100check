@@ -1,0 +1,12 @@
+# NVIDIA CUTLASS #2098 / #2974 (FIXED): paired tcgen05.fence::{before,after}_thread_sync before tcgen05.ld
+# Run: sm100check --stages 2 --group 1 --tiles 1 cutlass_2974_fixed.trace
+tmem_alloc 0
+tma_bulk_issue 0 0 128 128
+dma_complete 0 128
+tcgen05_mma_start 0 1
+tcgen05_mma_end 0
+tcgen05_fence_before_sync
+tcgen05_fence_after_sync
+tcgen05_ld_issue
+tcgen05_wait_ld
+tmem_dealloc 0
