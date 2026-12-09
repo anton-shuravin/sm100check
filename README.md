@@ -8,7 +8,7 @@
 [![MIT License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![CPU Latency](https://img.shields.io/badge/sm100check-0.803%20us%20mean%20(CPU)-orange)](artifact_receipt.json)
 
-**Paper:** [Verifying NVIDIA Blackwell Asynchronous Pipelines: Cross-Proxy Safety and Exact Cutoffs in Lean 4 (alphaXiv)](https://www.alphaxiv.org/abs/2612.blackwell-async-pipeline-verification) | **LaTeX source:** [`paper/main.tex`](paper/main.tex) |
+**Paper:** [Verifying NVIDIA Blackwell Asynchronous Pipelines: Cross-Proxy Safety and Exact Cutoffs in Lean 4 (alphaXiv)](https://www.alphaxiv.org/abs/2612.blackwell-async-pipeline-verification) | **LaTeX source:** [`paper/main.tex`](paper/main.tex) | **Repository:** `https://github.com/anton-shuravin/sm100check`
 
 ![CUTLASS #3948 Blackwell Proxy Hazard](assets/hero_cutlass3948_trap.png)
 
@@ -64,7 +64,23 @@ python -B tools/ptx_to_trace.py --check --checker ./sm100check --stages 2 --grou
 
 ---
 
-## 7 Real-World 2025--2026 Blackwell Bug Classes Caught & Proven
+## New Upstream Blackwell Fixes Submitted (December 2026)
+
+Applying this Blackwell PTX protocol checklist and `sm100check` against current `main` branches across six major `sm_100a` / `sm_103a` repositories surfaced **7 previously unreported bugs** (all with 0 prior GitHub issues or PRs at submission). Pull requests have been opened upstream:
+
+| # | Upstream PR | Target File(s) | Bug Summary | Protocol Check |
+| :- | :--- | :--- | :--- | :--- |
+| 1 | **[NVIDIA/cutlass#4008](https://github.com/NVIDIA/cutlass/pull/4008)** | `sm100_mma_mixed_tma_cpasync_warpspecialized.hpp`, `sm100_blockscaled_mma_mixed_tma_cpasync_warpspecialized.hpp` | Missing `fence_view_async_shared()` after `cp.async` wait before 1SM/2SM `tcgen05.mma` and peer `mma_trampoline_barrier.arrive` | `sm100check --group 2`: `missingFwdProxyFence` -> `PASS_CLEAN_EXIT` |
+| 2 | **[Dao-AILab/flash-attention#3346](https://github.com/Dao-AILab/flash-attention/pull/3346)** | `flash_fwd_mla_sm100.py`, `flash_bwd_mla_sm100.py` (`relay_inner`) | Missing `fence_view_async_shared()` between 2-CTA `cp.async` completion and `pipeline_mma.producer_commit` for `tcgen05.mma.cta_group::2` | `sm100check --group 2`: `missingFwdProxyFence` -> `PASS_CLEAN_EXIT` |
+| 3 | **[HazyResearch/ThunderKittens#231](https://github.com/HazyResearch/ThunderKittens/pull/231)** | `include/types/tensor/tensor.cuh` (`~tensor_allocator`) | Unsynchronized `tcgen05.dealloc` (`ncta == 1`) and warp-0-only `barrier.cluster.*.aligned` (`ncta == 2`) without `tcgen05.fence::{before,after}_thread_sync` | `sm100check --group 1/2`: `prematureTmemDealloc` / `clusterUnsyncedCtaGroup2` -> `PASS_CLEAN_EXIT` |
+| 4 | **[flashinfer-ai/flashinfer#10613](https://github.com/flashinfer-ai/flashinfer/pull/10613)** | `csrc/cake_fmha/cuda/decode_balanced_hd256/default.cu` | TMEM `O` WAR race (`tmem_ld_x8` immediately followed by `mbarrier_arrive(o_empty_addr)` with 0 `tcgen05.wait::ld`), wrong SMEM proxy fence on TMEM store, missing `tcgen05.fence` pairs | `sm100check --group 1`: `prematureTmemDealloc` -> `PASS_CLEAN_EXIT` |
+| 5 | **[deepseek-ai/DeepGEMM#557](https://github.com/deepseek-ai/DeepGEMM/pull/557)** | `deep_gemm/include/deep_gemm/impls/sm100_sparse_mqa_logits.cuh` | Missing `__syncwarp()` between per-lane `fence_view_async_shared()` and elected-lane `UTCCP`, plus missing `tcgen05_after_thread_sync()` (present in sibling `sm100_mqa_logits.cuh`) | Companion PTX audit (intra-warp ITS + TMEM fence) |
+| 6 | **[triton-lang/triton#13184](https://github.com/triton-lang/triton/pull/13184)** | `OptimizeTMemLayouts.cpp` (+ `tmem_layouts.mlir` lit test) | `TMemStoreJoinPattern` drops `storeOp.getPred()` and emits hardcoded `true` predicates on both split `ttng.tmem_store` ops | Companion Blackwell compiler audit |
+| 7 | **[triton-lang/triton#13185](https://github.com/triton-lang/triton/pull/13185)** | `InterleaveTMem.cpp` (+ `interleave_tmem.mlir` lit tests) | `sinkOps` sinks `tmem_load` past nested `scf.if { ttng.arrive_barrier }` (`SharedKind::Barrier` ignored); `findBufferAccess` drops trailing dim on `memdesc_index` and omits `rankOffset` in `TMEMSubSliceOp` | Companion Blackwell compiler audit |
+
+---
+
+## 7 Historical 2025--2026 Blackwell Bug Classes Formalized & Proven
 
 Every class below has a machine-checked Lean 4 bug-and-repair proof in [`lean/BlackwellAsyncVerify.lean`](lean/BlackwellAsyncVerify.lean) and executable regression traces in [`traces/`](traces/):
 
